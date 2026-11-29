@@ -1,0 +1,400 @@
+"""Stage 4 — trend-aware edit planning. Produces an EditPlan; renders nothing.
+
+Sub-steps, each owned by a skill (builtin implementations below):
+  effective_params  brand preset + live trend signals, clamped to brand guardrails
+  highlight         (Claude Shorts)   choose the best window of a long clip
+  hook              (Claude Shorts)   strongest opening line; cold-open it
+  rough_cut         (Ghost Editor)    remove dead air / fillers inside the window
+  pacing                              split long takes into punch-in shots at avg_shot_length
+  packaging         (Austin skills)   title, description, hashtags
+The builtins are deterministic heuristics so output is reproducible and explainable;
+every decision is appended to plan.rationale.
+"""
+from __future__ import annotations
+
+import logging
+import random
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+from .config import BrandPreset, PlatformSpec, resolve_path
+from .models import (Analysis, Cut, EditPlan, MediaInfo, Segment, Span, TextOverlay, TrendSignal,
+                     Transcript, Word)
+from .skills.registry import run_skill_command, stage_config
+
+log = logging.getLogger(__name__)
+
+FILLERS = {"um", "uh", "erm", "uhm", "hmm", "mm", "ah"}
+STRONG = {"never", "always", "best", "worst", "biggest", "nobody", "everyone", "stop", "secret",
+          "truth", "mistake", "insane", "crazy", "wrong", "actually", "exactly", "only"}
+
+
+def _norm(t: str) -> str:
+    return re.sub(r"[^a-z0-9' ]+", "", t.lower()).strip()
+
+
+# ----------------------------------------------------------------- effective params
+@dataclass
+class Params:
+    target_duration: float
+    max_duration: float
+    min_duration: float
+    avg_shot_length: float
+    caption_style: str
+    topics: list[str]
+    trend_topics: list[str]
+    hook_templates: list[str]
+    hashtags: list[str]
+    applied: list[str] = field(default_factory=list)
+    rationale: list[str] = field(default_factory=list)
+
+
+def effective_params(brand: BrandPreset, platforms: list[PlatformSpec], signals: list[TrendSignal]) -> Params:
+    pol, pace = brand.trend_policy, brand.pacing
+    plat_cap = min((p.max_duration for p in platforms), default=pace.max_duration)
+    max_d = min(pace.max_duration, plat_cap)
+    p = Params(target_duration=min(pace.target_duration, max_d), max_duration=max_d, min_duration=pace.min_duration,
+               avg_shot_length=pace.avg_shot_length, caption_style=brand.captions.style,
+               topics=list(brand.topics), trend_topics=[], hook_templates=list(brand.hook.templates),
+               hashtags=list(brand.hashtags))
+    p.rationale.append(f"Brand '{brand.id}': target {p.target_duration:.0f}s, shot {p.avg_shot_length}s, "
+                       f"captions '{p.caption_style}', cap {max_d:.0f}s (brand/platform minimum).")
+    if not signals:
+        p.rationale.append("No live trend signals applied.")
+        return p
+
+    tot = sum(s.weight for s in signals) or 1.0
+    shot_sigs = [s for s in signals if s.avg_shot_length]
+    if shot_sigs:
+        w = sum(s.weight for s in shot_sigs)
+        trend_shot = sum(s.avg_shot_length * s.weight for s in shot_sigs) / w
+        blend = min(1.0, w / tot) * 0.6            # trends move pacing at most 60% of the way
+        lo, hi = pace.shot_length_range
+        new = round(min(hi, max(lo, p.avg_shot_length * (1 - blend) + trend_shot * blend)), 2)
+        p.rationale.append(f"Trend pacing: shot length {p.avg_shot_length}s -> {new}s (trend {trend_shot:.2f}s, clamp {lo}-{hi}).")
+        p.avg_shot_length = new
+    dur_sigs = [s for s in signals if s.target_duration]
+    if dur_sigs and pol.allow_duration_override:
+        w = sum(s.weight for s in dur_sigs)
+        trend_d = sum(s.target_duration * s.weight for s in dur_sigs) / w
+        new = round(min(max_d, max(pace.min_duration, (p.target_duration + trend_d) / 2)), 1)
+        p.rationale.append(f"Trend duration: target {p.target_duration:.0f}s -> {new:.0f}s (trend {trend_d:.0f}s).")
+        p.target_duration = new
+    if pol.allow_caption_style_override:
+        for s in signals:
+            if s.caption_style and (not pol.allowed_caption_styles or s.caption_style in pol.allowed_caption_styles):
+                p.rationale.append(f"Trend '{s.id}': caption style '{p.caption_style}' -> '{s.caption_style}'.")
+                p.caption_style = s.caption_style
+                break
+    for s in signals:
+        p.trend_topics += [t for t in s.topics if t not in p.trend_topics]
+        p.hook_templates = s.hook_templates + p.hook_templates
+        p.hashtags += [h for h in s.hashtags if h not in p.hashtags]
+        p.applied.append(s.id)
+    return p
+
+
+# --------------------------------------------------------------------------- scoring
+def score_segment(seg: Segment, brand: BrandPreset, params: Params) -> float:
+    text = " " + _norm(seg.text) + " "
+    words = text.split()
+    if not words:
+        return 0.0
+    s = 0.0
+    s += sum(1.5 for t in params.topics if f" {t.lower()} " in text)
+    s += sum(2.5 for t in params.trend_topics if f" {t.lower()} " in text)
+    s += sum(2.0 for k in brand.hook.keywords if f" {k.lower()} " in text)
+    s += sum(0.8 for w in words if w in STRONG)
+    s += 1.0 if "?" in seg.text else 0.0
+    s += 0.8 if re.search(r"\d", seg.text) else 0.0
+    s += 0.6 if re.search(r"\byou(r|'re)?\b", text) else 0.0
+    dur = seg.end - seg.start
+    s -= 0.5 * sum(1 for w in words if w in FILLERS)
+    if dur < 1.0 or len(words) < 3:
+        s -= 1.0
+    conf = [w.confidence for w in seg.words if w.confidence is not None]
+    if conf:
+        s *= 0.6 + 0.4 * (sum(conf) / len(conf))
+    return round(s, 3)
+
+
+# ------------------------------------------------------------------------- highlight
+def pick_window(segs: list[Segment], scores: list[float], target: float, max_d: float) -> tuple[int, int, str]:
+    """Best contiguous run of segments whose speech length is near target. Returns [i, j)."""
+    if not segs:
+        return 0, 0, "no speech"
+    speech_total = sum(s.end - s.start for s in segs)
+    if speech_total <= max_d:
+        return 0, len(segs), f"whole clip fits ({speech_total:.1f}s of speech)"
+    best, best_ij = -1e9, (0, 1)
+    for i in range(len(segs)):
+        length, sc = 0.0, 0.0
+        for j in range(i, len(segs)):
+            length += segs[j].end - segs[j].start
+            sc += scores[j]
+            if length > max_d:
+                break
+            if length >= target * 0.6:
+                closeness = 1.0 - min(1.0, abs(length - target) / target)
+                val = sc + 3.0 * closeness + 1.5 * scores[i]   # reward strong opening segment
+                if val > best:
+                    best, best_ij = val, (i, j + 1)
+    i, j = best_ij
+    return i, j, f"window segments {i}-{j - 1} ({segs[i].start:.1f}s-{segs[j - 1].end:.1f}s), score {best:.1f}"
+
+
+def _highlight_via_skill(transcript: Transcript, brand: BrandPreset, params: Params, job_dir: Path) -> Optional[list[Span]]:
+    cfg = stage_config("highlight")
+    if cfg.mode != "command":
+        return None
+    try:
+        out = run_skill_command(cfg, job_dir, {"transcript": transcript.model_dump(), "brand": brand.id,
+                                                "topics": params.topics + params.trend_topics,
+                                                "target_duration": params.target_duration})
+        segs = sorted(out.get("segments", []), key=lambda s: s.get("score", 0), reverse=True)
+        return [Span(start=s["start"], end=s["end"]) for s in segs[:1]] or None
+    except Exception as e:  # noqa: BLE001
+        if cfg.fallback != "builtin":
+            raise
+        log.warning("highlight skill failed (%s); using builtin", e)
+        return None
+
+
+# ------------------------------------------------------------------------- rough cut
+def keep_spans(words: list[Word], max_pause: float, pad: float, clip_end: float) -> list[Span]:
+    spoken = [w for w in words if _norm(w.text) not in FILLERS]
+    spans: list[Span] = []
+    for w in spoken:
+        s, e = max(0.0, w.start - pad), min(clip_end, w.end + pad)
+        if spans and s - spans[-1].end <= max_pause:
+            spans[-1].end = max(spans[-1].end, e)
+        else:
+            spans.append(Span(start=s, end=e))
+    # merge overlaps created by padding
+    merged: list[Span] = []
+    for sp in spans:
+        if merged and sp.start <= merged[-1].end:
+            merged[-1].end = max(merged[-1].end, sp.end)
+        else:
+            merged.append(sp)
+    return [m for m in merged if m.duration >= 0.12]
+
+
+def _rough_cut_via_skill(transcript: Transcript, analysis: Analysis, brand: BrandPreset, job_dir: Path,
+                         window: Span) -> Optional[list[Span]]:
+    cfg = stage_config("rough_cut")
+    if cfg.mode != "command":
+        return None
+    try:
+        out = run_skill_command(cfg, job_dir, {"transcript": transcript.model_dump(), "analysis": analysis.model_dump(),
+                                                "window": window.model_dump(), "pacing": brand.pacing.model_dump()})
+        return [Span.model_validate(s) for s in out["keep"]]
+    except Exception as e:  # noqa: BLE001
+        if cfg.fallback != "builtin":
+            raise
+        log.warning("rough_cut skill failed (%s); using builtin", e)
+        return None
+
+
+# ---------------------------------------------------------------------------- pacing
+def split_for_pacing(spans: list[Span], words: list[Word], shot: float, zoom_amount: float = 1.12) -> list[Cut]:
+    """Split long continuous spans at word gaps near every `shot` seconds; alternate zoom
+    so each split is a visible change (jump-cut punch-in)."""
+    cuts: list[Cut] = []
+    z = 0
+    for sp in spans:
+        bounds = [sp.start]
+        gaps = [(words[k].end + words[k + 1].start) / 2 for k in range(len(words) - 1)
+                if sp.start < words[k].end and words[k + 1].start < sp.end]
+        t = sp.start
+        while sp.end - t > shot * 1.5:
+            target = t + shot
+            cand = [g for g in gaps if t + shot * 0.6 < g < min(sp.end - shot * 0.4, t + shot * 1.6)]
+            nxt = min(cand, key=lambda g: abs(g - target)) if cand else target
+            bounds.append(nxt)
+            t = nxt
+        bounds.append(sp.end)
+        for a, b in zip(bounds, bounds[1:]):
+            cuts.append(Cut(start=round(a, 3), end=round(b, 3), zoom=zoom_amount if z % 2 else 1.0))
+            z += 1
+    return cuts
+
+
+def _shorten(text: str, n: int = 7) -> str:
+    words = text.strip().rstrip(".,").split()
+    return " ".join(words[:n]) + ("…" if len(words) > n else "")
+
+
+def _music_bed(brand: BrandPreset, seed: str) -> Optional[str]:
+    d = resolve_path(brand.assets.music_dir)
+    if not d or not d.is_dir():
+        return None
+    tracks = sorted(p for p in d.iterdir() if p.suffix.lower() in (".mp3", ".m4a", ".wav", ".aac"))
+    return str(random.Random(seed).choice(tracks)) if tracks else None
+
+
+# ------------------------------------------------------------------------------ main
+def build_plan(brand: BrandPreset, platforms: list[PlatformSpec], media: MediaInfo, transcript: Transcript,
+               analysis: Analysis, signals: list[TrendSignal], job_dir: Path, seed: str = "") -> EditPlan:
+    params = effective_params(brand, platforms, signals)
+    why = params.rationale
+    segs = [s for s in transcript.segments if s.text.strip()]
+    plan = EditPlan(brand=brand.id, cuts=[], speed=brand.pacing.speed, caption_style=params.caption_style,
+                    reframe="center_crop" if media.is_vertical else brand.reframe, applied_trends=params.applied)
+    if media.is_vertical:
+        why.append("Source is already vertical: center_crop (no letterboxing).")
+
+    # --- no speech: visual-only edit (b-roll, workout footage)
+    if not segs:
+        end = min(media.duration, params.target_duration)
+        spans = [Span(start=0.0, end=end)]
+        plan.cuts = split_for_pacing(spans, [], params.avg_shot_length, zoom_amount=1.08)
+        plan.captions_enabled = False
+        why.append(f"No speech detected: visual-only edit of first {end:.1f}s, captions off.")
+        free = [t for t in params.hook_templates if "{topic}" not in t]
+        hook_text = free[0] if free else ""
+        if hook_text:
+            why.append(f"No speech: hook text from template \"{hook_text}\" — check it fits the footage.")
+        else:
+            why.append("No speech and no topic-free hook template: no hook text (add one, or edit plan.json).")
+    else:
+        scores = [score_segment(s, brand, params) for s in segs]
+        # highlight window
+        skill_window = _highlight_via_skill(transcript, brand, params, job_dir)
+        if skill_window:
+            w = skill_window[0]
+            idx = [k for k, s in enumerate(segs) if s.end > w.start and s.start < w.end]
+            i, j = (idx[0], idx[-1] + 1) if idx else (0, len(segs))
+            why.append(f"Highlight from skill '{stage_config('highlight').skill}': {w.start:.1f}-{w.end:.1f}s.")
+        else:
+            i, j, msg = pick_window(segs, scores, params.target_duration, params.max_duration)
+            why.append(f"Highlight (builtin): {msg}.")
+        win = segs[i:j]
+        win_scores = scores[i:j]
+
+        # hook: best short segment in window
+        hook_idx = None
+        if brand.hook.enabled:
+            cands = [(sc, k) for k, (sg, sc) in enumerate(zip(win, win_scores)) if sc > 0]
+            if cands:
+                hook_idx = max(cands)[1]
+        # rough cut per segment so the hook can be reordered as a unit
+        window_span = Span(start=win[0].start, end=win[-1].end)
+        skill_keep = _rough_cut_via_skill(transcript, analysis, brand, job_dir, window_span)
+        pad, pause = brand.pacing.cut_padding, brand.pacing.max_pause
+        if skill_keep:
+            why.append(f"Rough cut from skill '{stage_config('rough_cut').skill}': {len(skill_keep)} spans.")
+            groups = [skill_keep]
+            hook_idx = None
+        else:
+            groups = [keep_spans(sg.words, pause, pad, media.duration) for sg in win]
+            removed = window_span.duration - sum(sp.duration for g in groups for sp in g)
+            why.append(f"Rough cut (builtin): removed {removed:.1f}s dead air/fillers (pause>{pause}s).")
+
+        all_words = [w for sg in win for w in sg.words]
+        ordered: list[tuple[list[Span], str]] = [(g, "body") for g in groups]
+        if hook_idx is not None:
+            hook_spans = groups[hook_idx]
+            hook_len = sum(sp.duration for sp in hook_spans)
+            strong_enough = win_scores[hook_idx] >= 1.0 and win_scores[hook_idx] >= win_scores[0] + 0.5
+            if (hook_idx != 0 and brand.hook.cold_open and strong_enough
+                    and hook_len <= brand.hook.max_hook_seconds * 1.6):
+                ordered.pop(hook_idx)
+                ordered.insert(0, (hook_spans, "hook"))
+                why.append(f"Cold open: moved segment \"{_shorten(win[hook_idx].text)}\" "
+                           f"(score {win_scores[hook_idx]}) to the front.")
+            elif hook_idx == 0:
+                ordered[0] = (ordered[0][0], "hook")
+                why.append("Strongest line already opens the clip.")
+            else:
+                why.append(f"No cold open: best line (score {win_scores[hook_idx]}) not clearly stronger "
+                           f"than the opener, or longer than {brand.hook.max_hook_seconds}s.")
+                hook_idx = 0 if not strong_enough else hook_idx
+        hook_text = _shorten(win[hook_idx].text) if hook_idx is not None else (
+            _shorten(win[0].text) if win else "")
+        if (hook_idx is None or win_scores[hook_idx] < 1.0) and params.hook_templates:
+            # only use a template when the clip really mentions one of its topics —
+            # never stamp an unrelated trending topic on the video
+            spoken = " " + _norm(" ".join(s.text for s in win)) + " "
+            topic = next((t for t in params.trend_topics + params.topics if f" {t.lower()} " in spoken), None)
+            if topic:
+                hook_text = params.hook_templates[0].format(topic=topic)
+                why.append(f"Weak spoken hook; using template text \"{hook_text}\" (topic '{topic}' is mentioned).")
+            else:
+                why.append("Weak spoken hook and no brand/trend topic mentioned; hook text = opening line.")
+
+        cuts: list[Cut] = []
+        for spans, role in ordered:
+            sub = split_for_pacing(spans, all_words, params.avg_shot_length)
+            for c in sub:
+                c.role = role
+            cuts.extend(sub)
+        # re-alternate zoom across the whole timeline so neighbours always differ
+        for k, c in enumerate(cuts):
+            c.zoom = 1.12 if k % 2 else 1.0
+        # padding can make source-adjacent cuts overlap -> audible repeats; trim them
+        for a, b in zip(cuts, cuts[1:]):
+            if a.start <= b.start < a.end:
+                b.start = a.end
+        cuts = [c for c in cuts if c.duration >= 0.1]
+        if cuts:
+            cuts[-1].role = "payoff" if cuts[-1].role == "body" else cuts[-1].role
+        plan.cuts = cuts
+
+    # --- enforce max duration (trim tail at cut boundaries)
+    limit = params.max_duration * plan.speed
+    total, kept = 0.0, []
+    for c in plan.cuts:
+        if total + c.duration > limit:
+            if limit - total > 1.0:
+                kept.append(Cut(start=c.start, end=c.start + (limit - total), role=c.role, zoom=c.zoom))
+            why.append(f"Trimmed to {params.max_duration:.0f}s cap.")
+            break
+        kept.append(c)
+        total += c.duration
+    plan.cuts = kept
+    if plan.output_duration < params.min_duration:
+        why.append(f"WARNING: output {plan.output_duration:.1f}s is under brand minimum {params.min_duration:.0f}s.")
+    why.append(f"{len(plan.cuts)} shots, output ≈ {plan.output_duration:.1f}s at speed {plan.speed}.")
+
+    # --- overlays
+    out_d = plan.output_duration
+    if brand.hook.enabled and hook_text:
+        plan.text_overlays.append(TextOverlay(text=hook_text, start=0.0,
+                                              end=min(brand.hook.overlay_seconds, out_d), kind="hook"))
+    if brand.cta and out_d > 8:
+        plan.text_overlays.append(TextOverlay(text=brand.cta, start=max(0.0, out_d - 2.2), end=out_d, kind="cta"))
+
+    # --- assets
+    plan.intro_clip = str(resolve_path(brand.assets.intro_clip)) if brand.assets.intro_clip else None
+    plan.outro_clip = str(resolve_path(brand.assets.outro_clip)) if brand.assets.outro_clip else None
+    plan.music_bed = _music_bed(brand, seed)
+    plan.music_volume_db = brand.assets.music_volume_db
+
+    # --- packaging (title/description/hashtags)
+    package(plan, brand, transcript, hook_text, params.hashtags, job_dir)
+    plan.rationale = why
+    return plan
+
+
+def package(plan: EditPlan, brand: BrandPreset, transcript: Transcript, hook_text: str, hashtags: list[str],
+            job_dir: Path) -> None:
+    cfg = stage_config("packaging")
+    if cfg.mode == "command":
+        try:
+            out = run_skill_command(cfg, job_dir, {"plan": plan.model_dump(), "transcript_text": transcript.text,
+                                                    "brand": brand.id, "hook": hook_text, "hashtags": hashtags})
+            plan.title = out.get("title", "")
+            plan.description = out.get("description", "")
+            plan.hashtags = out.get("hashtags", hashtags)
+            return
+        except Exception as e:  # noqa: BLE001
+            if cfg.fallback != "builtin":
+                raise
+            log.warning("packaging skill failed (%s); using builtin", e)
+    title = brand.title_template.format(hook=hook_text.rstrip("…"), brand=brand.display_name).strip()
+    plan.title = title[:95] if title else brand.display_name
+    plan.description = "\n\n".join(x for x in [hook_text.rstrip("…"), brand.cta] if x)
+    plan.hashtags = list(dict.fromkeys(hashtags))

@@ -1,0 +1,40 @@
+# Runtime settings. Environment variables override where noted.
+
+transcription:
+  backend: auto            # auto | faster_whisper | openai_whisper | whisper_cpp | openai_api | sidecar | skill
+  model: small             # SHORTFORGE_WHISPER_MODEL. tiny/base/small/medium/large-v3
+  device: auto             # cpu | cuda | auto
+  compute_type: auto       # int8 on CPU, float16 on GPU
+  language: en             # null = auto-detect
+  whisper_cpp_binary: whisper-cli     # only for whisper_cpp backend
+  whisper_cpp_model: null             # path to ggml model file
+
+trends:
+  provider: file           # file | http | none
+  file_dir: config/trends
+  http_url: null           # SHORTFORGE_TRENDS_URL; Bearer token from SHORTFORGE_TRENDS_TOKEN
+  cache_minutes: 60
+
+render:
+  preset: medium           # x264 preset for final exports
+  crf: 19
+  workers: 2               # parallel jobs in batch mode
+
+web:
+  max_upload_mb: 2048
+  # Token required for every request: SHORTFORGE_UPLOAD_TOKEN (no default; server refuses to start without it)
+
+# Stage -> skill mapping. `builtin` means this repo's own implementation runs.
+# Set `mode: command` + `command:` to delegate the stage to one of your Claude skills'
+# CLI entrypoints once you have verified its interface. See docs/SKILLS.md.
+skills:
+  intake_url:     {skill: yt-dlp,               mode: builtin}
+  transcribe:     {skill: whisper,              mode: builtin}
+  rough_cut:      {skill: ghost-editor,         mode: builtin}
+  highlight:      {skill: claude-shorts,        mode: builtin}
+  format_clone:   {skill: motion-clone,         mode: disabled}
+  graphics:       {skill: hyperframes,          mode: disabled}
+  motion_text:    {skill: motion-skills,        mode: disabled}
+  bumpers_3d:     {skill: threejs-skills,       mode: disabled}
+  render:         {skill: ffmpeg,               mode: builtin}
+  packaging:      {skill: austin-video-skills,  mode: builtin}

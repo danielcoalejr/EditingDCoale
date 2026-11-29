@@ -1,0 +1,68 @@
+# Decisions to review
+
+Where something was unclear, I picked the most practical option and kept going. These are the
+calls I'd like you to check, roughly in order of impact.
+
+## Skills and integration
+
+1. **None of the ten skills were available to inspect.** They weren't installed in the build
+   environment. Each stage has a working builtin, and each skill attaches through one JSON-file
+   command adapter (`docs/SKILLS.md`). Every skill reports `UNVERIFIED` until you set `verified: true`.
+2. **Skill-to-stage mapping is partly inferred from names.** The firm mappings are YT-DLP (intake),
+   Whisper (transcribe) and FFmpeg (render/export). The inferred ones are Claude Shorts (highlight and
+   hook), Ghost Editor (dead-air/filler removal), Motion Clone (reference video → trend template),
+   Hyperframes (HTML graphics overlays), Motion Skills (kinetic text), Three.js (3D bumpers), and
+   Austin video skills (packaging: titles, copy, hashtags). **Austin is the least certain.** Re-key any
+   of these in `config/settings.yaml`.
+3. **Optional visual skills are disabled by default** (Hyperframes, Motion Skills, Three.js, Motion
+   Clone-as-skill), so the base pipeline runs with only ffmpeg and Whisper.
+4. **Planner builtins are deterministic heuristics, not an LLM.** That makes them reproducible, free
+   and explainable (`rationale`). The intended upgrade is to delegate `highlight` and `packaging` to
+   Claude Shorts / Claude once verified.
+
+## Editing behaviour
+
+5. **One finished short per raw clip.** For long uploads, it picks the single best window. If you want
+   several shorts from one long video, that's the next feature: `pick_window` already scores every window.
+6. **Cold open only when clearly better.** The strongest line moves to the front only if it scores ≥1.0
+   and beats the natural opener by 0.5, and it's short enough (≤1.6× `max_hook_seconds`).
+7. **Hook text** is the shortened strongest spoken line. A brand or trend template (e.g.
+   "HOT TAKE: {topic}") is used only if the clip actually mentions that topic. A trending topic is never
+   stamped onto an unrelated clip.
+8. **Pacing on talking heads uses alternating punch-in zooms** (1.0× / 1.12×) every ~`avg_shot_length`
+   seconds, split at word gaps. There is no face tracking: `center_crop` uses a fixed horizontal bias
+   (`crop_x_bias`, default centre). Landscape sources use `blur_pad` for Sideline Summit so game footage
+   isn't cropped away.
+9. **Trends nudge, never override.** Pacing moves at most 60% toward the trend value and is clamped to
+   the brand's `shot_length_range`. Caption-style overrides are limited to each brand's allowed list.
+   Expired signals are dropped with a warning.
+10. **Brand presets are my guess at the look.** Sideline Summit gets bold uppercase Inter Black, a yellow
+    word-pop highlight, a red hook box, fast cuts and 1.05× speed. Danny Cole gets sentence-case phrase
+    captions, a mint highlight, a white hook box and calmer pacing. Swap in your real brand kit (fonts in
+    `assets/fonts/`, colours, logo watermark, stingers).
+
+## Platform output
+
+11. **Exported duration caps:** TikTok 60s, YouTube Shorts 60s, Reels 90s. These are deliberate choices,
+    not platform limits: Shorts accepts up to 3 minutes and TikTok longer. The brand cap (59s) applies
+    first. Safe-zone pixel values are approximations, so verify them against current app UI.
+12. **All three platforms get burned-in captions** plus an `.srt` sidecar. The same edit goes to every
+    platform; only caption placement, length cap and bitrate differ.
+13. **Loudness is −14 LUFS, single-pass loudnorm.** A two-pass loudnorm would be more accurate but
+    doubles audio processing time.
+14. **No auto-publishing.** Platform upload APIs need app review and OAuth. Exports include metadata
+    JSON to paste or to feed a future publisher.
+
+## Infrastructure
+
+15. **Python + FFmpeg CLI, filesystem job store, no database or queue.** That's enough for tens of clips
+    a day on one machine. The upgrade path is Redis/RQ or Celery once you need multiple machines.
+16. **The web uploader uses one shared token** and binds to localhost by default. Put it behind HTTPS
+    before exposing it.
+17. **Default Whisper is faster-whisper `small` on CPU.** I decode audio myself instead of using
+    faster-whisper's PyAV decoder, because the current PyAV 19 release breaks faster-whisper 1.2.1.
+18. **Dedupe is per brand by SHA-256.** The same clip can be made into both a Sideline Summit and a
+    Danny Cole version, but not twice for the same brand unless you pass `--allow-duplicate`.
+19. **URL intake (yt-dlp)** is meant for your own or licensed content: your long-form VODs, footage
+    you have rights to. Clipping other creators' or leagues' videos raises copyright and platform
+    policy issues that the tool can't judge.

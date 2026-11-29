@@ -1,0 +1,69 @@
+# Danny Cole — personal fitness & lifestyle account.
+# ASSUMPTION: mostly vertical phone footage (talking head, gym, day-in-the-life).
+id: danny_cole
+display_name: Danny Cole
+description: Fitness and lifestyle. Clean, confident, coach-like; readable captions, calmer pacing.
+topics: [workout, gym, protein, form, routine, discipline, morning, meal prep, fat loss, muscle, mindset, recovery, sleep, steps]
+default_platforms: [tiktok, youtube_shorts, instagram_reels]
+reframe: center_crop
+
+pacing:
+  target_duration: 30
+  min_duration: 10
+  max_duration: 59
+  max_pause: 0.55
+  cut_padding: 0.10
+  avg_shot_length: 3.2
+  shot_length_range: [2.0, 6.0]
+  speed: 1.0
+
+hook:
+  enabled: true
+  cold_open: true
+  max_hook_seconds: 4.0
+  overlay_seconds: 3.0
+  keywords: ["stop", "mistake", "secret", "how i", "you're", "don't", "every day", "the truth", "why", "simple", "fix"]
+  templates: ["The {topic} tip nobody gives you", "Do this for your {topic}"]
+
+captions:
+  style: phrase
+  font: Inter ExtraBold
+  font_size: 74
+  bold: true
+  uppercase: false
+  primary_color: "#FFFFFF"
+  highlight_color: "#7CFFB2"
+  outline_color: "#111111"
+  outline: 4
+  shadow: 1
+  words_per_chunk: 4
+  position: 0.70
+
+overlay_text:
+  font: Inter ExtraBold
+  font_size: 84
+  color: "#111111"
+  box_color: "#FFFFFF"
+  box_opacity: 0.95
+  uppercase: false
+  position: 0.16
+
+assets:
+  intro_clip: null
+  outro_clip: null
+  watermark: null
+  watermark_position: top_left
+  music_dir: null
+  music_volume_db: -20
+
+trend_policy:
+  enabled: true
+  allow_caption_style_override: true
+  allowed_caption_styles: [phrase, karaoke, minimal]
+  allow_duration_override: true
+  min_weight: 0.3
+  max_signals: 3
+
+hashtags: ["#fitness", "#gymtok", "#lifestyle"]
+cta: "Follow for more"
+title_template: "{hook}"

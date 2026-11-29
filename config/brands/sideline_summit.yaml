@@ -1,0 +1,70 @@
+# Sideline Summit — sports talk / reaction / highlight channel.
+# ASSUMPTION: content is mostly talking-head commentary and podcast-style clips,
+# sometimes over landscape game footage. Review colours/fonts against your real brand kit.
+id: sideline_summit
+display_name: Sideline Summit
+description: High-energy sports takes. Fast cuts, loud captions, hot-take hooks.
+topics: [nfl, nba, college football, playoffs, trade, draft, mvp, quarterback, coach, ranking, hot take, prediction]
+default_platforms: [tiktok, youtube_shorts, instagram_reels]
+reframe: blur_pad          # landscape game/podcast footage keeps full frame over a blurred fill
+
+pacing:
+  target_duration: 35
+  min_duration: 12
+  max_duration: 59
+  max_pause: 0.30          # aggressive dead-air removal
+  cut_padding: 0.06
+  avg_shot_length: 2.2
+  shot_length_range: [1.2, 4.0]
+  speed: 1.05
+
+hook:
+  enabled: true
+  cold_open: true
+  max_hook_seconds: 3.5
+  overlay_seconds: 2.5
+  keywords: ["nobody", "overrated", "underrated", "best", "worst", "never", "biggest", "trade", "fired", "goat", "ranking", "prediction", "here's why"]
+  templates: ["HOT TAKE: {topic}", "{topic} — and it's not close"]
+
+captions:
+  style: word_pop
+  font: Inter Black
+  font_size: 88
+  bold: true
+  uppercase: true
+  primary_color: "#FFFFFF"
+  highlight_color: "#FFC400"
+  outline_color: "#000000"
+  outline: 6
+  shadow: 2
+  words_per_chunk: 3
+  position: 0.66
+
+overlay_text:
+  font: Inter Black
+  font_size: 96
+  color: "#FFFFFF"
+  box_color: "#C8102E"
+  box_opacity: 0.92
+  uppercase: true
+  position: 0.15
+
+assets:
+  intro_clip: null         # e.g. assets/sideline_summit/stinger.mp4 (Three.js skill output)
+  outro_clip: null
+  watermark: null          # e.g. assets/sideline_summit/logo.png
+  watermark_position: top_right
+  music_dir: null
+  music_volume_db: -22
+
+trend_policy:
+  enabled: true
+  allow_caption_style_override: true
+  allowed_caption_styles: [word_pop, karaoke]
+  allow_duration_override: true
+  min_weight: 0.3
+  max_signals: 3
+
+hashtags: ["#SidelineSummit", "#sports", "#hottake"]
+cta: "Follow for daily takes"
+title_template: "{hook}"

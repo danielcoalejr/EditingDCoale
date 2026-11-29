@@ -1,0 +1,36 @@
+# EXAMPLE trend signals — NOT real current data. Replace via `shortforge trends add` or
+# an HTTP provider. Each signal has an expiry; expired signals are ignored automatically
+# so stale assumptions can't silently steer edits.
+signals:
+  - id: example-fast-cold-open
+    label: "Cold open + fast pacing (example)"
+    source: manual-example
+    brands: []
+    topics: []
+    avg_shot_length: 1.8
+    target_duration: 28
+    weight: 0.6
+    observed_at: 2026-11-29T00:00:00Z
+    expires_at: 2026-12-13T00:00:00Z
+    notes: "Example only. Shorter, punchier cuts."
+  - id: example-sideline-topic
+    label: "Playoff race takes (example)"
+    source: manual-example
+    brands: [sideline_summit]
+    topics: [playoffs, playoff race, wild card]
+    hashtags: ["#NFLPlayoffs"]
+    hook_templates: ["Nobody is ready for this {topic} take"]
+    weight: 0.8
+    observed_at: 2026-11-29T00:00:00Z
+    expires_at: 2026-12-13T00:00:00Z
+  - id: example-danny-topic
+    label: "Holiday fat-loss content (example)"
+    source: manual-example
+    brands: [danny_cole]
+    topics: [holiday, fat loss, steps, protein]
+    hashtags: ["#holidayfitness"]
+    hook_templates: ["How I stay lean through the holidays"]
+    caption_style: karaoke
+    weight: 0.7
+    observed_at: 2026-11-29T00:00:00Z
+    expires_at: 2026-12-13T00:00:00Z

@@ -1,0 +1,45 @@
+# Per-platform export specs. VERIFY durations/safe zones periodically — platforms change these.
+# max_duration here is what *we* export (a deliberate cap), not necessarily the platform's hard limit.
+platforms:
+  tiktok:
+    display_name: TikTok
+    width: 1080
+    height: 1920
+    fps: 30
+    max_duration: 60        # TikTok allows far longer; <60s keeps it in short-form feed territory
+    video_bitrate: 8M
+    max_bitrate: 12M
+    audio_bitrate: 192k
+    loudness_lufs: -14
+    burn_captions: true
+    safe_zone: {top: 150, bottom: 420, left: 60, right: 150}
+    caption_char_limit: 2200
+    hashtag_limit: 5
+  youtube_shorts:
+    display_name: YouTube Shorts
+    width: 1080
+    height: 1920
+    fps: 30
+    max_duration: 60        # Shorts accepts up to 3 min; 60s cap is a choice — raise if wanted
+    video_bitrate: 10M
+    max_bitrate: 15M
+    audio_bitrate: 192k
+    loudness_lufs: -14
+    burn_captions: true
+    safe_zone: {top: 160, bottom: 360, left: 60, right: 130}
+    caption_char_limit: 5000
+    hashtag_limit: 3
+  instagram_reels:
+    display_name: Instagram Reels
+    width: 1080
+    height: 1920
+    fps: 30
+    max_duration: 90
+    video_bitrate: 8M
+    max_bitrate: 10M
+    audio_bitrate: 192k
+    loudness_lufs: -14
+    burn_captions: true
+    safe_zone: {top: 220, bottom: 440, left: 60, right: 140}
+    caption_char_limit: 2200
+    hashtag_limit: 5

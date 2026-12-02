@@ -159,8 +159,21 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 def _overlay_line(ov: TextOverlay, brand: BrandPreset, plat: PlatformSpec) -> str:
     o = brand.overlay_text
-    text = _esc(ov.text.upper() if o.uppercase else ov.text)
+    raw = ov.text.upper() if o.uppercase else ov.text
     x = _x_center(plat)
+    if ov.kind == "stats":
+        # end card: one line per stat, centred in the frame, bigger box
+        lines = [_esc(l.strip()) for l in raw.split("\n") if l.strip()]
+        y = _y_for(0.27, o.font_size, plat)   # upper third: clear of faces in selfie footage and of captions
+        anim = "\\fad(120,0)\\fscx80\\fscy80\\t(0,180,\\fscx100\\fscy100)"
+        return (f"Dialogue: 3,{ass_time(ov.start)},{ass_time(ov.end)},Hook,,0,0,0,,"
+                f"{{\\pos({x},{y}){anim}}}" + "\\N".join(lines))
+    text = _esc(raw)
+    if ov.kind == "label":
+        size = int(o.font_size * 0.72)
+        y = _y_for(o.position, o.font_size, plat) + int(o.font_size * 1.35)
+        anim = f"\\fs{size}\\bord10\\fad(150,150)"
+        return f"Dialogue: 2,{ass_time(ov.start)},{ass_time(ov.end)},Hook,,0,0,0,,{{\\pos({x},{y}){anim}}}{text}"
     if ov.kind == "cta":
         y = _y_for(o.position, o.font_size, plat)   # hook slot is free by the end; never collides with captions
         anim = "\\fad(150,0)\\fscx85\\fscy85"

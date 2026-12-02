@@ -153,7 +153,9 @@ class TextOverlay(BaseModel):
     text: str
     start: float
     end: float
-    kind: Literal["hook", "label", "cta"] = "hook"
+    kind: Literal["hook", "label", "cta", "stats"] = "hook"
+    # hook/cta: big boxed text in the hook slot. label: small chip (e.g. a stat line) under it.
+    # stats: centred end card; separate lines with "\n" (e.g. "3.00 MI\n9:00 /MI\n112 FT").
 
 
 class GraphicOverlay(BaseModel):

@@ -22,13 +22,21 @@ def _plats(s):
 
 
 def cmd_process(args):
-    from .intake import DuplicateSource, ingest_file, ingest_url
+    from .intake import DuplicateSource, ingest_file, ingest_sequence, ingest_url
     from .pipeline import run_job
     store = _store(args)
     rc = 0
-    for src in args.inputs:
+    rotate = {}
+    for r in args.rotate or []:
+        k, _, v = r.rpartition("=")
+        rotate[k] = int(v)
+    inputs = [args.inputs] if args.sequence else args.inputs
+    for src in inputs:
         try:
-            if src.startswith(("http://", "https://")):
+            if args.sequence:
+                job = ingest_sequence(store, [Path(x) for x in src], args.brand, _plats(args.platforms),
+                                      rotate=rotate, name=args.name, allow_duplicate=args.allow_duplicate)
+            elif src.startswith(("http://", "https://")):
                 job = ingest_url(store, src, args.brand, _plats(args.platforms))
             else:
                 job = ingest_file(store, Path(src), args.brand, _plats(args.platforms),
@@ -204,6 +212,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--transcript", help="existing .srt/.json transcript to use instead of Whisper")
     p.add_argument("--until", choices=["transcribe", "analyze", "plan", "render", "export"])
     p.add_argument("--allow-duplicate", action="store_true")
+    p.add_argument("--sequence", action="store_true",
+                   help="join all inputs (in the order given) into ONE edit, e.g. a run shot as many clips")
+    p.add_argument("--rotate", action="append", metavar="FILE=DEG",
+                   help="fix a clip with missing orientation metadata, e.g. IMG_1110.MOV=90 (repeatable)")
+    p.add_argument("--name", help="display name for a --sequence job")
     p.set_defaults(fn=cmd_process)
 
     p = sub.add_parser("ingest", help="intake only; prints job ids")

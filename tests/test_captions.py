@@ -43,3 +43,17 @@ def test_build_ass_respects_safe_zone_and_styles():
             assert plat.safe_zone.top < y < plat.height - plat.safe_zone.bottom
     plan.caption_style = "karaoke"
     assert "\\kf" in build_ass(plan, t, brand, plat)
+
+
+def test_stats_card_and_label_overlays():
+    from shortforge.models import TextOverlay
+    brand, plat = get_brand("danny_cole"), get_platform("tiktok")
+    plan = EditPlan(brand=brand.id, cuts=[Cut(start=0.0, end=10.0)], captions_enabled=False, text_overlays=[
+        TextOverlay(text="MILE 1", start=1, end=3, kind="label"),
+        TextOverlay(text="3.00 mi\n9:00 /mi pace", start=6, end=10, kind="stats")])
+    ass = build_ass(plan, make_transcript([(0.0, "hi")]), brand, plat)
+    stats = next(l for l in ass.splitlines() if l.startswith("Dialogue: 3"))
+    assert "3.00 mi\\N9:00 /mi pace" in stats
+    y = int(stats.split("\\pos(")[1].split(")")[0].split(",")[1])
+    assert y < plat.height * 0.4                       # card stays in the upper part of the frame
+    assert any("\\fs" in l and "MILE 1" in l for l in ass.splitlines())

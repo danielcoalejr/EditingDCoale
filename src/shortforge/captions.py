@@ -63,16 +63,17 @@ def remap_words(words: list[Word], plan: EditPlan) -> list[OutWord]:
     offset = 0.0
     sp = max(plan.speed, 0.01)
     for ci, c in enumerate(plan.cuts):
+        csp = sp * max(c.speed, 0.01)
         if c.role == "flash":          # no captions over the 0.1 s flash-intro shots
-            offset += c.duration / sp
+            offset += c.duration / csp
             continue
         for w in words:
             mid = (w.start + w.end) / 2
             if c.start <= mid < c.end:
-                s = offset + (max(w.start, c.start) - c.start) / sp
-                e = offset + (min(w.end, c.end) - c.start) / sp
+                s = offset + (max(w.start, c.start) - c.start) / csp
+                e = offset + (min(w.end, c.end) - c.start) / csp
                 out.append(OutWord(round(s, 3), round(max(e, s + 0.05), 3), w.text.strip(), ci))
-        offset += c.duration / sp
+        offset += c.duration / csp
     out.sort(key=lambda w: w.start)
     return out
 

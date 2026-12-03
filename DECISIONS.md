@@ -98,3 +98,11 @@ calls I'd like you to check, roughly in order of impact.
     y comes from head to feet, with headroom. Each exercise gets one zoom, capped at 1.5× and limited so
     the whole body fits. A beat whose subject jumps more than 0.25 from the set's median is treated as
     a lock onto someone else and uses the median. Handheld/selfie shots are left as framed.
+28. **Exercise footage is cut on complete reps.** `reps.detect_reps` builds two arm signals from pose
+    tracks: wrist–shoulder distance and wrist height. It picks the more periodic one and finds its
+    period by autocorrelation. It splits the set at the "rest" extreme, where the lifter dwells
+    (lockout on a press, bottom on a raise). One rep = rest → full range → rest. Slow reps get a
+    per-shot speed ramp (`Cut.speed`, e.g. 1.3×) instead of being cut short.
+29. **Blooper sounds are synthesised** (`sfx.py`: pop, boing, slide whistle, splat, ding) with ffmpeg
+    expressions. There are no sample libraries and no licensing questions. `EditPlan.sfx` places them on
+    the output timeline.

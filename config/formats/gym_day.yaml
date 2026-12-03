@@ -1,0 +1,23 @@
+# Daily gym day-in-the-life (see docs/DAILY_TEMPLATE.md). Voiceover-first: you add VO, captions,
+# title and Strava overlay in CapCut. Structure: flash intro through every clip -> spoken intro in
+# full -> exercises in the order performed (setup beat + 1-2 complete reps each, never jumping back)
+# -> blooper with SFX -> cardio -> spoken outro in full -> fade.
+id: gym_day
+display_name: Gym — day in the life (daily series)
+flash_intro:
+  count: 30
+  shot_seconds: 0.1        # 2/3-frame alternation at 24 fps -> 30 shots = 3.0 s
+  mute: true
+hook_text: null            # your "Day N: <split> day" title goes on in CapCut
+captions: false
+source_audio_db: -14       # gym bed under the voiceover; talking clips play at full level
+grade: "vibrance=intensity=0.22,eq=gamma=1.04:contrast=1.06:saturation=1.10,colorbalance=rm=0.03:bm=-0.03:rh=0.02:bh=-0.02,unsharp=5:5:0.3:5:5:0"
+pacing:
+  target_duration: 50
+  max_duration: 59
+keep_broll: true
+broll_shot_seconds: 1.0
+outro:
+  text: ""
+  seconds: 2.0
+  fade_out: 0.6

@@ -150,10 +150,23 @@ class Cut(BaseModel):
     focus_x: float = 0.5   # where the zoomed crop sits (0 = left edge, 1 = right): keeps the subject centred
     focus_y: float = 0.5
     gain_db: float = 0.0   # per-shot audio level, e.g. talking at 0 dB, b-roll at -14 dB under a voiceover
+    speed: float = 1.0     # per-shot playback speed (1.3 = a quick speed-ramp through a slow rep)
 
     @property
     def duration(self) -> float:
         return max(0.0, self.end - self.start)
+
+    @property
+    def out_duration(self) -> float:
+        """Seconds this shot occupies on the output timeline (before the plan-wide speed)."""
+        return self.duration / max(self.speed, 0.01)
+
+
+class SfxCue(BaseModel):
+    """A sound effect placed on the OUTPUT timeline (e.g. a pop on a blooper)."""
+    path: str
+    at: float
+    gain_db: float = 0.0
 
 
 class TextOverlay(BaseModel):
@@ -197,6 +210,7 @@ class EditPlan(BaseModel):
     flash_audio: Literal["mute", "source"] = "mute"   # sound under flash-intro shots
     source_audio_db: float = 0.0         # level of the clips' own sound (e.g. -14 = low bed under a voiceover)
     fade_out: float = 0.0                # seconds of fade to black + silence at the very end
+    sfx: list[SfxCue] = Field(default_factory=list)   # sound effects mixed over the edit
     fps: Optional[int] = None            # output frame rate; None = 30. Follows the source (24 stays 24)
     format: Optional[str] = None         # format preset used (config/formats/<id>.yaml)
     title: str = ""
@@ -207,7 +221,7 @@ class EditPlan(BaseModel):
 
     @property
     def output_duration(self) -> float:
-        return sum(c.duration for c in self.cuts) / max(self.speed, 0.01)
+        return sum(c.out_duration for c in self.cuts) / max(self.speed, 0.01)
 
 
 # ---------------------------------------------------------------------------- export

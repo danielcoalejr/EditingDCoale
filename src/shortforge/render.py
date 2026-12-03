@@ -77,13 +77,17 @@ def render_master(source: Path, media: MediaInfo, plan: EditPlan, out: Path, log
         fx, fy = min(1.0, max(0.0, c.focus_x)), min(1.0, max(0.0, c.focus_y))
         zoom = (f"crop=iw/{z:.4f}:ih/{z:.4f}:(iw-iw/{z:.4f})*{fx:.4f}:(ih-ih/{z:.4f})*{fy:.4f},"
                 if z > 1.001 else "")
-        parts.append(f"[{k}:v]setpts=PTS-STARTPTS,{zoom}scale={w}:{h}:flags=lanczos,{tone}setsar=1,fps={fps}[v{k}]")
+        csp = c.speed if abs(c.speed - 1.0) > 1e-3 else None
+        vpts = f"setpts=(PTS-STARTPTS)/{csp:.4f}" if csp else "setpts=PTS-STARTPTS"
+        parts.append(f"[{k}:v]{vpts},{zoom}scale={w}:{h}:flags=lanczos,{tone}setsar=1,fps={fps}[v{k}]")
         if media.has_audio:
             mute = ",volume=0" if (c.role == "flash" and plan.flash_audio == "mute") else (
                 f",volume={c.gain_db}dB" if abs(c.gain_db) > 0.01 else "")
+            od = c.out_duration
+            tempo = f"{_atempo_chain(c.speed)}," if csp else ""
             parts.append(f"[{k}:a]asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,"
-                         f"apad,atrim=duration={c.duration:.3f},"
-                         f"afade=t=in:d=0.012,afade=t=out:st={max(0.0, c.duration - 0.012):.3f}:d=0.012{mute}[a{k}]")
+                         f"apad,atrim=duration={c.duration:.3f},{tempo}apad,atrim=duration={od:.3f},"
+                         f"afade=t=in:d=0.012,afade=t=out:st={max(0.0, od - 0.012):.3f}:d=0.012{mute}[a{k}]")
             labels.append(f"[v{k}][a{k}]")
         else:
             labels.append(f"[v{k}]")
@@ -104,9 +108,21 @@ def render_master(source: Path, media: MediaInfo, plan: EditPlan, out: Path, log
             apost.append(f"volume={plan.source_audio_db}dB")
         if plan.fade_out > 0:
             apost.append(f"afade=t=out:st={max(0.0, total - plan.fade_out):.3f}:d={plan.fade_out:.3f}")
-        parts.append(f"[acat]{','.join(apost) or 'anull'}[aout]")
+        if plan.sfx:
+            parts.append(f"[acat]{','.join(apost) or 'anull'}[amain]")
+            mix = ["[amain]"]
+            for j, cue in enumerate(plan.sfx):
+                idx = n + j
+                ms = int(round(cue.at * 1000))
+                parts.append(f"[{idx}:a]aresample=48000,aformat=channel_layouts=stereo,"
+                             f"volume={cue.gain_db}dB,adelay={ms}|{ms}[sfx{j}]")
+                mix.append(f"[sfx{j}]")
+            parts.append(f"{''.join(mix)}amix=inputs={len(mix)}:duration=first:normalize=0[aout]")
+        else:
+            parts.append(f"[acat]{','.join(apost) or 'anull'}[aout]")
 
-    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *seek_inputs]
+    sfx_inputs = [x for cue in (plan.sfx if a_flag else []) for x in ("-i", str(resolve_path(cue.path)))]
+    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *seek_inputs, *sfx_inputs]
     if not a_flag:
         cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
     cmd += ["-filter_complex", ";".join(parts), "-map", "[vout]", "-map", "[aout]" if a_flag else f"{n}:a",

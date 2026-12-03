@@ -85,3 +85,11 @@ calls I'd like you to check, roughly in order of impact.
     the intended script to catch any clipped word.
 24. **Mezzanine and exports favour quality.** Intake runs at x264 CRF 12. Exports use preset `slow`
     and CRF 17 with BT.709 tags, so the platforms' own re-encode starts from a clean file.
+25. **Voiceover-first edits keep their quiet bed.** When a plan turns clip audio down, export loudness
+    normalisation targets the platform level plus that offset, so the bed isn't pulled back up.
+    Per-shot `gain_db` lets talking parts play at full level while b-roll sits under the voiceover.
+26. **Reframing comes from a 4K selects conform.** `ingest_sequence(trims=..., size=(2160, 3840))`
+    pulls only the moments used from the original clips. Per-cut `zoom` + `focus_x/focus_y` then centre
+    the subject without upscaling. `subject_focus` (motion centroid) suggests framing on locked-off
+    shots, but in a busy gym other people's motion fools it. Framing is set by eye and recorded in the
+    plan rationale; a pose-model skill would make it automatic (UNVERIFIED, not installed).

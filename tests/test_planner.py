@@ -83,3 +83,29 @@ def test_snap_to_silence_respects_clip_bounds_and_next_word():
     sp, warn = snap_to_silence(Span(start=0.0, end=1.4), env, bounds=Span(start=0.0, end=6.0), words=words)
     assert sp.start == 0.0 and sp.end <= 1.8 - 0.03     # stops before the next word
     assert any("mid-word" in w for w in warn)            # speech already under way at the clip start
+
+
+def test_snap_to_silence_skips_previous_words_real_tail():
+    from shortforge.models import Span, Word
+    from shortforge.planner import snap_to_silence
+    env = _env(500, [(1.0, 1.75), (2.0, 3.0)])     # previous word really rings until 1.75
+    words = [Word(text="views", start=1.0, end=1.5), Word(text="but", start=2.0, end=2.9)]  # ASR end 1.5
+    sp, _ = snap_to_silence(Span(start=2.0, end=2.9), env, words=words)
+    assert 1.75 < sp.start < 2.0
+
+
+def test_subject_focus_centres_a_mover_on_the_left():
+    from shortforge.planner import subject_focus
+    w, h = 48, 85
+    frames = []
+    for k in range(6):  # a block "person" at x 8..16 bobbing up and down; static background
+        f = bytearray([60] * (w * h))
+        for y in range(40 + (k % 2) * 4, 70 + (k % 2) * 4):
+            for x in range(8, 16):
+                f[y * w + x] = 200
+        frames.append(bytes(f))
+    z, fx, fy, sx = subject_focus(frames, w, h)
+    assert sx < 0.4 and z > 1.2
+    # crop centre lands on the subject
+    centre = fx * (1 - 1 / z) + 1 / (2 * z)
+    assert abs(centre - sx) < 0.05

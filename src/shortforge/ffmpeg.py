@@ -182,3 +182,15 @@ def loudness_envelope(path: Path, hop: float = 0.01) -> list[float]:
             v = line.split("=")[1].strip()
             env.append(-120.0 if v in ("-inf", "inf", "nan") else max(-120.0, float(v)))
     return env
+
+
+def gray_frames(path: Path, start: float, dur: float, fps: float = 8.0, width: int = 96):
+    """Small grayscale frames (bytes, w, h) of a window — input for motion-based subject tracking."""
+    info = probe(path)
+    sw, sh = info.display_size
+    h = int(round(width * sh / sw / 2)) * 2
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(path),
+                          "-vf", f"fps={fps},scale={width}:{h},format=gray", "-f", "rawvideo", "-"],
+                         capture_output=True, check=True).stdout
+    n = width * h
+    return [raw[i:i + n] for i in range(0, len(raw) - n + 1, n)], width, h

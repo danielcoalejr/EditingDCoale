@@ -74,10 +74,13 @@ def render_master(source: Path, media: MediaInfo, plan: EditPlan, out: Path, log
     for k, c in enumerate(plan.cuts):
         seek_inputs += ["-ss", f"{c.start:.3f}", "-t", f"{c.duration:.3f}", "-i", str(source)]
         z = max(1.0, c.zoom)
-        zoom = f"crop=iw/{z:.4f}:ih/{z:.4f}," if z > 1.001 else ""
+        fx, fy = min(1.0, max(0.0, c.focus_x)), min(1.0, max(0.0, c.focus_y))
+        zoom = (f"crop=iw/{z:.4f}:ih/{z:.4f}:(iw-iw/{z:.4f})*{fx:.4f}:(ih-ih/{z:.4f})*{fy:.4f},"
+                if z > 1.001 else "")
         parts.append(f"[{k}:v]setpts=PTS-STARTPTS,{zoom}scale={w}:{h}:flags=lanczos,{tone}setsar=1,fps={fps}[v{k}]")
         if media.has_audio:
-            mute = ",volume=0" if (c.role == "flash" and plan.flash_audio == "mute") else ""
+            mute = ",volume=0" if (c.role == "flash" and plan.flash_audio == "mute") else (
+                f",volume={c.gain_db}dB" if abs(c.gain_db) > 0.01 else "")
             parts.append(f"[{k}:a]asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,"
                          f"apad,atrim=duration={c.duration:.3f},"
                          f"afade=t=in:d=0.012,afade=t=out:st={max(0.0, c.duration - 0.012):.3f}:d=0.012{mute}[a{k}]")
@@ -199,7 +202,10 @@ def export_platform(master: Path, plan: EditPlan, transcript: Transcript, brand:
         v_out, a_pre = "cv", "ca"
     else:
         v_out, a_pre = "main_v", "main_a"
-    f.append(f"[{a_pre}]loudnorm=I={plat.loudness_lufs}:TP=-1.5:LRA=11,aresample=48000[aout]")
+    # A plan that turns clip audio down (voiceover-first edits) keeps that offset after loudness
+    # normalisation; otherwise loudnorm would pull the quiet bed straight back up to full level.
+    lufs = plat.loudness_lufs + min(0.0, plan.source_audio_db) if not plan.music_bed else plat.loudness_lufs
+    f.append(f"[{a_pre}]loudnorm=I={max(lufs, -40.0):.1f}:TP=-1.5:LRA=11,aresample=48000[aout]")
 
     export_dir.mkdir(parents=True, exist_ok=True)
     out = export_dir / f"{plat.id}.mp4"

@@ -121,13 +121,21 @@ _ROTATE = {90: "transpose=1", 180: "hflip,vflip", 270: "transpose=2"}
 
 def ingest_sequence(store: JobStore, paths: list[Path], brand: str, platforms: Optional[list[str]] = None,
                     rotate: Optional[dict[str, int]] = None, name: Optional[str] = None,
-                    allow_duplicate: bool = False, fps: Optional[int] = None) -> Job:
+                    allow_duplicate: bool = False, fps: Optional[int] = None,
+                    trims: Optional[list[Optional[tuple[float, float]]]] = None,
+                    size: tuple[int, int] = (1080, 1920)) -> Job:
     """Multi-clip intake: normalise each clip (orientation, HDR->SDR, 1080x1920, fps, stereo 48 kHz) and join
     them in the given order into ONE source, so a run/vlog shot as many phone clips becomes one job.
 
     `rotate` fixes clips whose orientation metadata is missing: {"IMG_1110.MOV": 90} (degrees clockwise).
+    `trims` (aligned with `paths`; a path may repeat) keeps only (in, out) seconds of each entry — a
+    "selects" conform. `size` (2160x3840) gives 4K headroom so reframing crops stay sharp.
     Clip boundaries are written to clips.json in the job dir (source-timeline seconds)."""
     paths = [Path(p) for p in paths]
+    trims = trims or [None] * len(paths)
+    if len(trims) != len(paths):
+        raise IntakeError("trims must align with paths")
+    W, H = size
     if len(paths) < 2:
         raise IntakeError("a sequence needs at least two clips")
     for p in paths:
@@ -147,11 +155,13 @@ def ingest_sequence(store: JobStore, paths: list[Path], brand: str, platforms: O
             tone = ffmpeg.sdr_chain(media.color_transfer)
             vf = ([_ROTATE[rot]] if rot else []) + [
                 # downscale first (cheap), then tone-map at 1080p
-                "scale=1080:1920:force_original_aspect_ratio=decrease:flags=lanczos",
+                f"scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos",
                 *([tone] if tone else []),
-                "pad=1080:1920:(ow-iw)/2:(oh-ih)/2", "setsar=1", f"fps={fps}", "format=yuv420p"]
+                f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2", "setsar=1", f"fps={fps}", "format=yuv420p"]
             out = tmp / f"{i:03d}.mkv"
-            cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(p)]
+            tr = trims[i]
+            seek = ["-ss", f"{tr[0]:.3f}", "-t", f"{tr[1] - tr[0]:.3f}"] if tr else []
+            cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *seek, "-i", str(p)]
             if not media.has_audio:
                 cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
             cmd += ["-map", "0:v:0", "-map", "0:a:0" if media.has_audio else "1:a:0", "-vf", ",".join(vf),
@@ -163,7 +173,7 @@ def ingest_sequence(store: JobStore, paths: list[Path], brand: str, platforms: O
             ffmpeg.run(cmd)
             d = ffmpeg.probe(out).duration
             clips.append({"file": p.name, "start": round(offset, 3), "end": round(offset + d, 3), "rotate": rot,
-                          "hdr": media.is_hdr})
+                          "hdr": media.is_hdr, "src_in": tr[0] if tr else 0.0})
             offset += d
             parts.append(out)
         lst = tmp / "list.txt"

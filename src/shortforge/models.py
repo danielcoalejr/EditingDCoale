@@ -147,6 +147,9 @@ class Cut(BaseModel):
     end: float
     role: Literal["flash", "hook", "body", "payoff"] = "body"   # flash = rapid-fire intro montage shot
     zoom: float = 1.0      # punch-in factor; alternating zooms create visual change on talking heads
+    focus_x: float = 0.5   # where the zoomed crop sits (0 = left edge, 1 = right): keeps the subject centred
+    focus_y: float = 0.5
+    gain_db: float = 0.0   # per-shot audio level, e.g. talking at 0 dB, b-roll at -14 dB under a voiceover
 
     @property
     def duration(self) -> float:

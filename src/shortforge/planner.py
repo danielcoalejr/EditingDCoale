@@ -208,8 +208,16 @@ def snap_to_silence(span: Span, env: list[float], hop: float = 0.01, bounds: Opt
     prev_end = max([w.end for w in (words or []) if w.end <= first and w.end > b.start] or [b.start])
     next_start = min([w.start for w in (words or []) if w.start >= last and w.start < b.end] or [b.end])
 
-    lo, hi = max(b.start, prev_end + 0.02, first - lead_max), max(b.start, first - 0.02)
-    if hi - lo < hop:
+    # the previous (excluded) word's real tail can outlast its ASR end time — don't start inside it
+    pt = prev_end
+    if prev_end > b.start:
+        while pt < first - 0.02 and max(env[idx(pt + k * hop)] for k in range(3)) > thr:
+            pt += hop
+    lo, hi = max(b.start, pt + 0.02, first - lead_max), max(b.start, first - 0.02)
+    if hi - lo < hop and prev_end > b.start:
+        start = hi                     # words run together: start as late as possible
+        warn.append(f"no silence before '{inside[0].text if inside else ''}' at {first:.2f}s; starting tight")
+    elif hi - lo < hop:
         start = b.start
         if first - b.start < 0.06 and env[idx(b.start)] > thr:
             warn.append(f"speech already under way at {b.start:.2f}s (clip starts mid-word)")
@@ -603,3 +611,63 @@ def apply_format(plan: EditPlan, fmt, brand: BrandPreset, media: MediaInfo, tran
         plan.fade_out = fmt.outro.fade_out
     why.append(f"Final: {len(plan.cuts)} shots, {plan.output_duration:.1f}s.")
     return plan
+
+
+# ------------------------------------------------------------------------- reframing
+def _box(v: list[float], k: int) -> list[float]:
+    out, acc = [], 0.0
+    for i, x in enumerate(v):
+        acc += x - (v[i - k] if i >= k else 0.0)
+        out.append(acc / min(i + 1, k))
+    return [out[min(len(v) - 1, i + k // 2)] for i in range(len(v))]
+
+
+def _peak_region(e: list[float], frac: float = 0.4) -> tuple[float, float, float]:
+    """Centroid, lo, hi (0..1) of the contiguous high-energy region around the strongest peak."""
+    n = len(e)
+    m = max(e) if e else 0.0
+    if m <= 0:
+        return 0.5, 0.0, 1.0
+    p = e.index(m)
+    lo = p
+    while lo > 0 and e[lo - 1] >= frac * m:
+        lo -= 1
+    hi = p
+    while hi < n - 1 and e[hi + 1] >= frac * m:
+        hi += 1
+    w = sum(e[lo:hi + 1])
+    c = sum(i * e[i] for i in range(lo, hi + 1)) / w
+    return (c + 0.5) / n, lo / n, (hi + 1) / n
+
+
+def subject_focus(frames: list[bytes], w: int, h: int, min_zoom: float = 1.0, max_zoom: float = 1.8,
+                  noise: int = 14) -> Optional[tuple[float, float, float, float]]:
+    """Locate the moving subject on a locked-off (tripod) shot from frame differences and return
+    (zoom, focus_x, focus_y, subject_x) that puts it in the centre of the 9:16 frame. Returns None
+    when motion is everywhere (handheld/selfie: already framed by hand) or there is no motion."""
+    if len(frames) < 3:
+        return None
+    col, row = [0.0] * w, [0.0] * h
+    for a, b in zip(frames, frames[1:]):
+        for y in range(h):
+            o = y * w
+            for x in range(w):
+                d = a[o + x] - b[o + x]
+                if d > noise or d < -noise:
+                    col[x] += 1
+                    row[y] += 1
+    if sum(col) < 0.002 * w * h * (len(frames) - 1):
+        return None
+    col, row = _box(col, max(3, w // 12)), _box(row, max(3, h // 12))
+    busy = sum(1 for v in col if v >= 0.4 * max(col)) / w
+    if busy > 0.65:
+        return None  # global motion: camera moving
+    sx, _, _ = _peak_region(col)
+    sy, ylo, yhi = _peak_region(row, 0.25)
+    off = abs(sx - 0.5)
+    z = max(min_zoom, 1.0 / max(0.2, 1.0 - 2.0 * off))
+    z = min(max_zoom, z)
+    fx = 0.5 if z <= 1.001 else min(1.0, max(0.0, (sx - 1 / (2 * z)) / (1 - 1 / z)))
+    cy = 0.5 + 0.6 * (((ylo + yhi) / 2) - 0.5)          # follow the body vertically, gently
+    fy = 0.5 if z <= 1.001 else min(1.0, max(0.0, (cy - 1 / (2 * z)) / (1 - 1 / z)))
+    return round(z, 3), round(fx, 3), round(fy, 3), round(sx, 3)

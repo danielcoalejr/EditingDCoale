@@ -57,3 +57,29 @@ def test_vertical_source_uses_center_crop_and_no_speech_disables_captions(tmp_pa
                       Analysis(), [], tmp_path)
     assert plan.reframe == "center_crop" and not plan.captions_enabled
     assert plan.output_duration <= get_brand("danny_cole").pacing.target_duration + 0.01
+
+
+def _env(n, loud):
+    """10 ms envelope: -60 dB room tone, -20 dB where (start, end) seconds in `loud`."""
+    return [-20.0 if any(a <= i * 0.01 < b for a, b in loud) else -60.0 for i in range(n)]
+
+
+def test_snap_to_silence_extends_early_word_end_and_keeps_breath():
+    from shortforge.models import Span, Word
+    from shortforge.planner import snap_to_silence
+    env = _env(500, [(1.0, 2.4)])                 # speech really ends at 2.4 s
+    words = [Word(text="hello", start=1.05, end=1.6), Word(text="there", start=1.7, end=2.2)]  # ASR: 2.2
+    sp, warn = snap_to_silence(Span(start=1.05, end=2.2), env, words=words, tail=0.3)
+    assert 0.6 <= sp.start <= 1.0                 # cut lands in silence before the first word
+    assert sp.end >= 2.4 + 0.25                   # true tail kept plus breathing room
+    assert not warn
+
+
+def test_snap_to_silence_respects_clip_bounds_and_next_word():
+    from shortforge.models import Span, Word
+    from shortforge.planner import snap_to_silence
+    env = _env(600, [(0.0, 1.5), (1.8, 3.0)])
+    words = [Word(text="a", start=0.0, end=1.4), Word(text="b", start=1.8, end=2.9)]
+    sp, warn = snap_to_silence(Span(start=0.0, end=1.4), env, bounds=Span(start=0.0, end=6.0), words=words)
+    assert sp.start == 0.0 and sp.end <= 1.8 - 0.03     # stops before the next word
+    assert any("mid-word" in w for w in warn)            # speech already under way at the clip start

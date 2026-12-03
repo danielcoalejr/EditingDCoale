@@ -16,8 +16,8 @@ trends:
   cache_minutes: 60
 
 render:
-  preset: medium           # x264 preset for final exports
-  crf: 19
+  preset: slow             # x264 preset for final exports (quality over speed)
+  crf: 17                  # visually lossless at 1080x1920; platforms re-encode, so start clean
   workers: 2               # parallel jobs in batch mode
 
 web:

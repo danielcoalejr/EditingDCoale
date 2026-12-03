@@ -66,3 +66,22 @@ calls I'd like you to check, roughly in order of impact.
 19. **URL intake (yt-dlp)** is meant for your own or licensed content: your long-form VODs, footage
     you have rights to. Clipping other creators' or leagues' videos raises copyright and platform
     policy issues that the tool can't judge.
+
+## Picture and cut quality
+
+20. **HDR phone footage is tone-mapped to Rec.709 at intake.** iPhones record HLG HDR by default.
+    Squeezing it into 8-bit without conversion looks grey and washed out on every platform. Intake uses
+    zscale with a `mobius` tone-map: hable was compared and ran too dark for a clean, bright look.
+21. **The frame rate follows the source.** 24/25 fps footage stays 24/25 (`EditPlan.fps`), because
+    converting 24 to 30 repeats every fourth frame and judders on pans. Flash-intro shots sit on that
+    frame grid: at 24 fps, 0.1 s shots alternate 2 and 3 frames, so 30 shots still total 3.0 s.
+22. **Shots are picked for sharpness, not just motion.** `frame_stats` includes ffmpeg's blurdetect.
+    A frame must be under an absolute blur cap and among the sharpest 70% of its own clip. That drops
+    whip pans, focus hunts and a hand over the lens.
+23. **Speech cuts are snapped to measured silence.** Whisper's word end times are often 50–150 ms
+    early. `snap_to_silence` uses a 10 ms loudness envelope. It starts in the quietest point before
+    the first word and ends after the word's real tail plus breathing room, never into the next word.
+    It also warns when a clip starts or ends mid-word. Exports are re-transcribed and diffed against
+    the intended script to catch any clipped word.
+24. **Mezzanine and exports favour quality.** Intake runs at x264 CRF 12. Exports use preset `slow`
+    and CRF 17 with BT.709 tags, so the platforms' own re-encode starts from a clean file.

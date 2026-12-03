@@ -144,6 +144,7 @@ def run_job(store: JobStore, job_id: str, force: bool = False, from_stage: Optio
         if fmt and fmt.pacing:
             b = brand.model_copy(update={"pacing": brand.pacing.model_copy(update=fmt.pacing)})
         plan = build_plan(b, plats, job.source.media, t, a, select_signals(snap, b), jd, seed=job.id)
+        plan.fps = ffmpeg.output_fps(job.source.media.fps)
         if fmt:
             import json as _json
             clips_p = jd / "clips.json"

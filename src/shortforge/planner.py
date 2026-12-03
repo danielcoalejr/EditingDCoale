@@ -182,6 +182,51 @@ def keep_spans(words: list[Word], max_pause: float, pad: float, clip_end: float)
     return [m for m in merged if m.duration >= 0.12]
 
 
+def _floor_db(env: list[float]) -> float:
+    vals = sorted(env)
+    return vals[len(vals) // 5] if vals else -60.0  # 20th percentile ~ room tone
+
+
+def snap_to_silence(span: Span, env: list[float], hop: float = 0.01, bounds: Optional[Span] = None,
+                    words: Optional[list[Word]] = None, lead_max: float = 0.45, tail: float = 0.3,
+                    tail_max: float = 0.8) -> tuple[Span, list[str]]:
+    """Move a speech span's edges into real silence so no word is clipped.
+
+    ASR word times are approximate (ends are often early, quiet onsets late). Start: the quietest
+    10 ms within `lead_max` before the first word (latest one on ties, so little dead air). End: walk
+    forward from the last word until the level falls to room tone + 6 dB (the word's real tail), then
+    add `tail` seconds of breathing room. Never crosses `bounds` (the clip) or the next/previous
+    word outside the span. Returns the new span and warnings (e.g. a clip that starts mid-word)."""
+    warn: list[str] = []
+    b = bounds or Span(start=0.0, end=len(env) * hop)
+    idx = lambda t: max(0, min(len(env) - 1, int(round(t / hop))))  # noqa: E731
+    local = env[idx(b.start):idx(b.end) + 1] or env
+    thr = _floor_db(local) + 6.0
+    inside = [w for w in (words or []) if span.start <= w.start < span.end]
+    first = inside[0].start if inside else span.start
+    last = inside[-1].end if inside else span.end
+    prev_end = max([w.end for w in (words or []) if w.end <= first and w.end > b.start] or [b.start])
+    next_start = min([w.start for w in (words or []) if w.start >= last and w.start < b.end] or [b.end])
+
+    lo, hi = max(b.start, prev_end + 0.02, first - lead_max), max(b.start, first - 0.02)
+    if hi - lo < hop:
+        start = b.start
+        if first - b.start < 0.06 and env[idx(b.start)] > thr:
+            warn.append(f"speech already under way at {b.start:.2f}s (clip starts mid-word)")
+    else:
+        cands = [(env[idx(lo + k * hop)], -(lo + k * hop)) for k in range(int((hi - lo) / hop) + 1)]
+        start = -min(cands)[1]
+
+    hard = b.end if next_start >= b.end else next_start - 0.04   # never into the next word
+    t = last
+    while t < min(hard, last + tail_max) and max(env[idx(t + k * hop)] for k in range(3)) > thr:
+        t += hop
+    end = max(last, min(t + tail, hard))
+    if t >= b.end - 2 * hop:
+        warn.append(f"clip ends during speech at {b.end:.2f}s")
+    return Span(start=round(start, 3), end=round(end, 3)), warn
+
+
 def _rough_cut_via_skill(transcript: Transcript, analysis: Analysis, brand: BrandPreset, job_dir: Path,
                          window: Span) -> Optional[list[Span]]:
     cfg = stage_config("rough_cut")
@@ -401,11 +446,17 @@ def package(plan: EditPlan, brand: BrandPreset, transcript: Transcript, hook_tex
 
 
 # --------------------------------------------------------------------------- formats
-FRAME = 1.0 / 30
 
 
-def _snap(t: float) -> float:
-    return round(round(t / FRAME) * FRAME, 4)
+def _snap(t: float, fps: float = 30) -> float:
+    return round(round(t * fps) / fps, 4)
+
+
+def flash_lengths(count: int, shot: float, fps: float) -> list[float]:
+    """Per-shot durations on the output frame grid. 0.1 s at 30 fps is 3 frames each; at 24 fps it is
+    2.4 frames, so shots alternate 2/3 frames (avg 0.1 s) and 30 shots still total exactly 3.0 s."""
+    edges = [max(k, round(k * shot * fps)) for k in range(count + 1)]
+    return [round((b - a) / fps, 6) for a, b in zip(edges, edges[1:])]
 
 
 def _clip_spans(clips: Optional[list[dict]], duration: float) -> list[Span]:
@@ -414,12 +465,21 @@ def _clip_spans(clips: Optional[list[dict]], duration: float) -> list[Span]:
     return [Span(start=0.0, end=duration)]
 
 
-def _usable(stats, lo: float, hi: float, span: Span, margin: float = 0.25):
-    return [r for r in stats if span.start + margin <= r[0] <= span.end - margin and lo <= r[1] <= hi]
+def _usable(stats, lo: float, hi: float, span: Span, margin: float = 0.25, max_blur: float = 9.0,
+            sharpest: float = 0.7):
+    """Rows inside the span that are well exposed and sharp. Blur (4th column, when present) is
+    content-dependent, so a frame must be both under `max_blur` and among the sharpest `sharpest`
+    fraction of its own clip: whip pans, focus hunts and a hand over the lens drop out."""
+    rows = [r for r in stats if span.start + margin <= r[0] <= span.end - margin and lo <= r[1] <= hi]
+    blurs = sorted(r[3] for r in rows if len(r) > 3)
+    if not blurs:
+        return rows
+    cut = min(max_blur, blurs[max(0, int(len(blurs) * sharpest) - 1)])
+    return [r for r in rows if len(r) < 4 or r[3] <= cut]
 
 
 def pick_flash_shots(stats: list[tuple[float, float, float]], clips: Optional[list[dict]], duration: float,
-                     count: int, shot: float, lo: float, hi: float) -> list[Cut]:
+                     count: int, shot: float, lo: float, hi: float, fps: float = 30) -> list[Cut]:
     """Spread `count` flash shots across the whole shoot, in order. Round-robin over clips so every
     clip shows up; within a clip prefer bright-enough, high-motion moments, spaced apart."""
     spans = _clip_spans(clips, duration)
@@ -437,8 +497,9 @@ def pick_flash_shots(stats: list[tuple[float, float, float]], clips: Optional[li
     if len(chosen) < count:  # very little footage: evenly spaced fallback
         step = duration / (count + 1)
         chosen += [step * (i + 1) for i in range(count - len(chosen))]
-    shot = max(FRAME, _snap(shot))
-    return [Cut(start=_snap(t), end=round(_snap(t) + shot, 4), role="flash") for t in sorted(chosen)[:count]]
+    lens = flash_lengths(count, shot, fps)
+    return [Cut(start=_snap(t, fps), end=round(_snap(t, fps) + d, 6), role="flash")
+            for t, d in zip(sorted(chosen)[:count], lens)]
 
 
 def montage_cuts(stats, clips: Optional[list[dict]], duration: float, target: float, shot: float,
@@ -474,6 +535,7 @@ def montage_cuts(stats, clips: Optional[list[dict]], duration: float, target: fl
 def apply_format(plan: EditPlan, fmt, brand: BrandPreset, media: MediaInfo, transcript: Transcript,
                  stats: list, clips: Optional[list[dict]], max_duration: float) -> EditPlan:
     why = plan.rationale
+    fps = plan.fps or 30
     plan.format = fmt.id
     plan.grade = fmt.grade or brand.grade
     plan.captions_enabled = fmt.captions and plan.captions_enabled
@@ -509,7 +571,8 @@ def apply_format(plan: EditPlan, fmt, brand: BrandPreset, media: MediaInfo, tran
             why.append(f"Kept {added} b-roll shot(s) from clips with no talking.")
 
     # trim body to the cap minus the flash intro, so intro + body never exceeds the platform cap
-    flash_len = fmt.flash_intro.count * max(FRAME, _snap(fmt.flash_intro.shot_seconds)) if fmt.flash_intro else 0.0
+    flash_len = (sum(flash_lengths(fmt.flash_intro.count, fmt.flash_intro.shot_seconds, fps))
+                 if fmt.flash_intro else 0.0)
     total, kept = 0.0, []
     for c in plan.cuts:
         if total + c.duration > max_duration - flash_len:
@@ -521,7 +584,7 @@ def apply_format(plan: EditPlan, fmt, brand: BrandPreset, media: MediaInfo, tran
     shift = 0.0
     if fmt.flash_intro and stats:
         fi = fmt.flash_intro
-        flashes = pick_flash_shots(stats, clips, media.duration, fi.count, fi.shot_seconds, lo, hi)
+        flashes = pick_flash_shots(stats, clips, media.duration, fi.count, fi.shot_seconds, lo, hi, fps)
         plan.cuts = flashes + plan.cuts
         plan.flash_audio = "mute" if fi.mute else "source"
         shift = sum(c.duration for c in flashes)

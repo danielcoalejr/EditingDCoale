@@ -30,6 +30,11 @@ class MediaInfo(BaseModel):
     has_audio: bool = True
     video_codec: Optional[str] = None
     audio_codec: Optional[str] = None
+    color_transfer: Optional[str] = None   # e.g. arib-std-b67 (HLG, iPhone HDR) or smpte2084 (PQ)
+
+    @property
+    def is_hdr(self) -> bool:
+        return self.color_transfer in ("arib-std-b67", "smpte2084")
 
     @property
     def display_size(self) -> tuple[int, int]:
@@ -189,6 +194,7 @@ class EditPlan(BaseModel):
     flash_audio: Literal["mute", "source"] = "mute"   # sound under flash-intro shots
     source_audio_db: float = 0.0         # level of the clips' own sound (e.g. -14 = low bed under a voiceover)
     fade_out: float = 0.0                # seconds of fade to black + silence at the very end
+    fps: Optional[int] = None            # output frame rate; None = 30. Follows the source (24 stays 24)
     format: Optional[str] = None         # format preset used (config/formats/<id>.yaml)
     title: str = ""
     description: str = ""

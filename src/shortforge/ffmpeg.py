@@ -72,7 +72,25 @@ def probe(path: Path) -> MediaInfo:
         has_audio=a is not None,
         video_codec=v.get("codec_name"),
         audio_codec=a.get("codec_name") if a else None,
+        color_transfer=v.get("color_transfer"),
     )
+
+
+def output_fps(src_fps: float) -> int:
+    """Keep cinematic 24/25 fps sources at their native rate (converting 24->30 repeats every 4th
+    frame and judders on pans); everything else (30, 60, odd VFR) delivers at 30."""
+    return 24 if 23.0 <= src_fps < 24.5 else 25 if 24.5 <= src_fps < 26 else 30
+
+
+def sdr_chain(transfer: Optional[str]) -> str:
+    """HDR (HLG / PQ, e.g. iPhone 'HDR video') -> Rec.709 SDR with real tone-mapping. Without it,
+    an 8-bit encode of HLG looks grey and washed out on every platform. '' for SDR sources."""
+    if transfer not in ("arib-std-b67", "smpte2084"):
+        return ""
+    return (f"zscale=tin={transfer}:pin=bt2020:min=bt2020nc:t=linear:npl=203,format=gbrpf32le,"
+            "zscale=p=bt709,tonemap=mobius:param=0.3:desat=0,"  # mobius: bright, natural; hable ran dim
+            
+            "zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
 
 
 _SIL_START = re.compile(r"silence_start: (-?[\d.]+)")
@@ -128,18 +146,39 @@ def escape_filter_path(p: Path) -> str:
 _STAT = re.compile(r"pts_time:([\d.]+)")
 
 
-def frame_stats(path: Path, fps: float = 4.0) -> list[tuple[float, float, float]]:
-    """Sampled (time, mean luma 0-255, frame-to-frame luma change) — cheap 'is this shot usable
-    and does it move' signal used to pick flash-intro shots."""
+def frame_stats(path: Path, fps: float = 4.0) -> list[tuple[float, float, float, float]]:
+    """Sampled (time, mean luma 0-255, frame-to-frame luma change, blur 0..~10) — a cheap 'is this shot
+    usable, does it move, is it sharp' signal used to pick flash-intro and b-roll shots. Blur comes
+    from ffmpeg's blurdetect (higher = blurrier); whip pans and lens-covered frames score high."""
     out = run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-an",
-               "-vf", f"fps={fps},scale=96:-2,signalstats,metadata=print:file=-", "-f", "null", "-"])
-    rows, t, yavg = [], None, None
+               "-vf", f"fps={fps},scale=270:-2,signalstats,blurdetect,metadata=print:file=-",
+               "-f", "null", "-"])
+    rows, t, yavg, ydif = [], None, None, None
     for line in out.splitlines():
         if "pts_time:" in line:
             m = _STAT.search(line)
-            t = float(m.group(1)) if m else None
+            t, yavg, ydif = (float(m.group(1)) if m else None), None, None
         elif "lavfi.signalstats.YAVG=" in line:
             yavg = float(line.split("=")[1])
-        elif "lavfi.signalstats.YDIF=" in line and t is not None and yavg is not None:
-            rows.append((t, yavg, float(line.split("=")[1])))
+        elif "lavfi.signalstats.YDIF=" in line:
+            ydif = float(line.split("=")[1])
+        elif "lavfi.blur=" in line and None not in (t, yavg, ydif):
+            rows.append((t, yavg, ydif, float(line.split("=")[1])))
     return rows
+
+
+def loudness_envelope(path: Path, hop: float = 0.01) -> list[float]:
+    """Short-term RMS level in dBFS every `hop` seconds (default 10 ms). Used to place cut points in
+    real silence instead of trusting ASR word times, which often end a word 50-150 ms early."""
+    n = max(1, int(round(16000 * hop)))
+    out = run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-vn",
+               "-af", f"aformat=channel_layouts=mono,aresample=16000,asetnsamples=n={n}:p=0,"
+                      "astats=metadata=1:reset=1,"
+                      "ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-",
+               "-f", "null", "-"])
+    env = []
+    for line in out.splitlines():
+        if "RMS_level=" in line:
+            v = line.split("=")[1].strip()
+            env.append(-120.0 if v in ("-inf", "inf", "nan") else max(-120.0, float(v)))
+    return env

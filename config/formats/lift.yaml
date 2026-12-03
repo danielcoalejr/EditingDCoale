@@ -4,7 +4,7 @@ id: lift
 display_name: Lift — day in the life
 flash_intro:
   count: 30
-  shot_seconds: 0.1        # 3 frames each at 30 fps -> 3 s strobe montage
+  shot_seconds: 0.1        # 3 frames at 30 fps; 2/3 alternating at 24 fps -> 30 shots = 3.0 s
   mute: true
 hook_text: null            # set e.g. "Day in the life" to add a white opener title after the flashes
 captions: false

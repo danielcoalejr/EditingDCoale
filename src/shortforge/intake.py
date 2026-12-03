@@ -121,8 +121,8 @@ _ROTATE = {90: "transpose=1", 180: "hflip,vflip", 270: "transpose=2"}
 
 def ingest_sequence(store: JobStore, paths: list[Path], brand: str, platforms: Optional[list[str]] = None,
                     rotate: Optional[dict[str, int]] = None, name: Optional[str] = None,
-                    allow_duplicate: bool = False) -> Job:
-    """Multi-clip intake: normalise each clip (orientation, 1080x1920, 30 fps, stereo 48 kHz) and join
+                    allow_duplicate: bool = False, fps: Optional[int] = None) -> Job:
+    """Multi-clip intake: normalise each clip (orientation, HDR->SDR, 1080x1920, fps, stereo 48 kHz) and join
     them in the given order into ONE source, so a run/vlog shot as many phone clips becomes one job.
 
     `rotate` fixes clips whose orientation metadata is missing: {"IMG_1110.MOV": 90} (degrees clockwise).
@@ -134,26 +134,36 @@ def ingest_sequence(store: JobStore, paths: list[Path], brand: str, platforms: O
         if not p.is_file() or p.suffix.lower() not in VIDEO_EXTS:
             raise IntakeError(f"not a supported video: {p}")
     rotate = rotate or {}
+    probes = [ffmpeg.probe(p) for p in paths]
+    if fps is None:  # one rate for the whole sequence: the most common source rate
+        rates = [ffmpeg.output_fps(m.fps) for m in probes]
+        fps = max(set(rates), key=rates.count)
     tmp = Path(tempfile.mkdtemp(dir=store.root))
     try:
         parts, clips, offset = [], [], 0.0
         for i, p in enumerate(paths):
-            media = ffmpeg.probe(p)
+            media = probes[i]
             rot = rotate.get(p.name, rotate.get(p.stem, 0)) % 360
+            tone = ffmpeg.sdr_chain(media.color_transfer)
             vf = ([_ROTATE[rot]] if rot else []) + [
-                "scale=1080:1920:force_original_aspect_ratio=decrease",
-                "pad=1080:1920:(ow-iw)/2:(oh-ih)/2", "setsar=1", "fps=30", "format=yuv420p"]
+                # downscale first (cheap), then tone-map at 1080p
+                "scale=1080:1920:force_original_aspect_ratio=decrease:flags=lanczos",
+                *([tone] if tone else []),
+                "pad=1080:1920:(ow-iw)/2:(oh-ih)/2", "setsar=1", f"fps={fps}", "format=yuv420p"]
             out = tmp / f"{i:03d}.mkv"
             cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(p)]
             if not media.has_audio:
                 cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
             cmd += ["-map", "0:v:0", "-map", "0:a:0" if media.has_audio else "1:a:0", "-vf", ",".join(vf),
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
+                    # near-lossless mezzanine: this is the source every later stage cuts from
+                    "-c:v", "libx264", "-preset", "medium", "-crf", "12",
+                    "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
                     # PCM: no AAC priming delay, so 20+ joined clips don't drift out of sync
                     "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", "-shortest", str(out)]
             ffmpeg.run(cmd)
             d = ffmpeg.probe(out).duration
-            clips.append({"file": p.name, "start": round(offset, 3), "end": round(offset + d, 3), "rotate": rot})
+            clips.append({"file": p.name, "start": round(offset, 3), "end": round(offset + d, 3), "rotate": rot,
+                          "hdr": media.is_hdr})
             offset += d
             parts.append(out)
         lst = tmp / "list.txt"
@@ -167,6 +177,7 @@ def ingest_sequence(store: JobStore, paths: list[Path], brand: str, platforms: O
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     (store.dir(job.id) / "clips.json").write_text(json.dumps(clips, indent=2))
-    job.notes = f"sequence of {len(paths)} clips; boundaries in clips.json"
+    job.notes = (f"sequence of {len(paths)} clips at {fps} fps"
+                 f"{'; HDR tone-mapped to SDR' if any(m.is_hdr for m in probes) else ''}; boundaries in clips.json")
     store.save(job)
     return job

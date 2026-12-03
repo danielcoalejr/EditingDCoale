@@ -66,13 +66,16 @@ def render_master(source: Path, media: MediaInfo, plan: EditPlan, out: Path, log
     parts: list[str] = []
     labels: list[str] = []
     seek_inputs: list[str] = []
+    fps = plan.fps or FPS
+    tone = ffmpeg.sdr_chain(media.color_transfer)  # HDR single-file sources; sequences are already SDR
+    tone = f"{tone}," if tone else ""
     # One input per cut with fast+accurate input seeking: cost scales with kept footage,
     # not with (number of cuts x source length) as a trim-filter graph would.
     for k, c in enumerate(plan.cuts):
         seek_inputs += ["-ss", f"{c.start:.3f}", "-t", f"{c.duration:.3f}", "-i", str(source)]
         z = max(1.0, c.zoom)
         zoom = f"crop=iw/{z:.4f}:ih/{z:.4f}," if z > 1.001 else ""
-        parts.append(f"[{k}:v]setpts=PTS-STARTPTS,{zoom}scale={w}:{h},setsar=1,fps={FPS}[v{k}]")
+        parts.append(f"[{k}:v]setpts=PTS-STARTPTS,{zoom}scale={w}:{h}:flags=lanczos,{tone}setsar=1,fps={fps}[v{k}]")
         if media.has_audio:
             mute = ",volume=0" if (c.role == "flash" and plan.flash_audio == "mute") else ""
             parts.append(f"[{k}:a]asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,"
@@ -104,7 +107,8 @@ def render_master(source: Path, media: MediaInfo, plan: EditPlan, out: Path, log
     if not a_flag:
         cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
     cmd += ["-filter_complex", ";".join(parts), "-map", "[vout]", "-map", "[aout]" if a_flag else f"{n}:a",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-preset", "medium", "-crf", "13", "-pix_fmt", "yuv420p",
+            "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
             "-c:a", "aac", "-b:a", "256k", "-ar", "48000"]
     if not a_flag:
         cmd += ["-shortest"]
@@ -114,10 +118,10 @@ def render_master(source: Path, media: MediaInfo, plan: EditPlan, out: Path, log
     return out
 
 
-def _norm_clip(idx: int, label: str, has_audio: bool, dur: float) -> list[str]:
+def _norm_clip(idx: int, label: str, has_audio: bool, dur: float, fps: int = FPS) -> list[str]:
     W, H = CANVAS_W, CANVAS_H
     f = [f"[{idx}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,"
-         f"setsar=1,fps={FPS},format=yuv420p[{label}v]"]
+         f"setsar=1,fps={fps},format=yuv420p[{label}v]"]
     if has_audio:
         f.append(f"[{idx}:a]aresample=48000,aformat=channel_layouts=stereo[{label}a]")
     else:
@@ -186,7 +190,7 @@ def export_platform(master: Path, plan: EditPlan, transcript: Transcript, brand:
         if clip and Path(clip).exists():
             info = ffmpeg.probe(Path(clip))
             inputs += ["-i", clip]
-            f += _norm_clip(nxt, kind, info.has_audio, info.duration)
+            f += _norm_clip(nxt, kind, info.has_audio, info.duration, plan.fps or plat.fps)
             seq.append((kind, f"[{kind}v][{kind}a]"))
             nxt += 1
     order = [s for k, s in seq if k == "intro"] + ["[main_v][main_a]"] + [s for k, s in seq if k == "outro"]
@@ -205,7 +209,8 @@ def export_platform(master: Path, plan: EditPlan, transcript: Transcript, brand:
            "-t", f"{plat.max_duration:.3f}",
            "-c:v", "libx264", "-preset", rs.get("preset", "medium"), "-crf", str(rs.get("crf", 19)),
            "-maxrate", plat.max_bitrate, "-bufsize", bufsize, "-profile:v", "high", "-pix_fmt", "yuv420p",
-           "-r", str(plat.fps), "-g", str(plat.fps * 2),
+           "-r", str(plan.fps or plat.fps), "-g", str((plan.fps or plat.fps) * 2),
+           "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
            "-c:a", "aac", "-b:a", plat.audio_bitrate, "-ar", "48000",
            "-movflags", "+faststart", str(out)]
     ffmpeg.run(cmd, log_file=log_file)

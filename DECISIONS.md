@@ -92,4 +92,9 @@ calls I'd like you to check, roughly in order of impact.
     pulls only the moments used from the original clips. Per-cut `zoom` + `focus_x/focus_y` then centre
     the subject without upscaling. `subject_focus` (motion centroid) suggests framing on locked-off
     shots, but in a busy gym other people's motion fools it. Framing is set by eye and recorded in the
-    plan rationale; a pose-model skill would make it automatic (UNVERIFIED, not installed).
+    plan rationale. Superseded by #27.
+27. **Subject centring uses a pose model (MediaPipe, optional).** The subject is the largest person in
+    frame. x comes from the torso (nose, shoulders, hips), so limbs and equipment don't drag the frame.
+    y comes from head to feet, with headroom. Each exercise gets one zoom, capped at 1.5× and limited so
+    the whole body fits. A beat whose subject jumps more than 0.25 from the set's median is treated as
+    a lock onto someone else and uses the median. Handheld/selfie shots are left as framed.

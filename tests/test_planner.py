@@ -109,3 +109,12 @@ def test_subject_focus_centres_a_mover_on_the_left():
     # crop centre lands on the subject
     centre = fx * (1 - 1 / z) + 1 / (2 * z)
     assert abs(centre - sx) < 0.05
+
+
+def test_frame_group_one_zoom_per_set_and_rejects_outlier_lock():
+    from shortforge.reframe import frame_group
+    shots = [{"zoom": z, "focus_x": 0.5, "focus_y": 0.5, "subject": (x, 0.5), "height": 0.4, "by": "pose"}
+             for z, x in ((1.2, 0.48), (1.4, 0.93), (1.3, 0.52))]
+    out = frame_group(shots)
+    assert len({s["zoom"] for s in out}) == 1               # seamless: same zoom across the set
+    assert out[1]["subject"][0] == 0.52                    # locked onto someone else -> set median

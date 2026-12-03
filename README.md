@@ -177,3 +177,18 @@ src/shortforge/
   web.py      private uploader     cli.py        CLI
   skills/registry.py               stage → skill mapping + command adapter
 ```
+
+## Subject-centred reframing (optional)
+
+`shortforge.reframe.auto_frame` finds the person in a shot and returns the zoom and crop that centre
+them. `frame_group` keeps one zoom per exercise so jump cuts between beats stay seamless. It uses a
+MediaPipe pose model and falls back to a motion centroid when MediaPipe isn't installed.
+
+```bash
+pip install -e ".[reframe]"          # Linux also needs: apt-get install -y libegl1 libgles2
+curl -L -o assets/models/pose_landmarker_lite.task \
+  https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task
+```
+
+For sharp crops, conform the selects at 4K first:
+`ingest_sequence(..., trims=[(in, out), ...], size=(2160, 3840))`.

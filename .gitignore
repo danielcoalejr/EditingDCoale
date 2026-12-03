@@ -5,3 +5,4 @@ __pycache__/
 data/*
 !data/.gitkeep
 .env
+assets/models/*.task

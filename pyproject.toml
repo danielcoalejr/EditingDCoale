@@ -17,6 +17,7 @@ whisper = ["faster-whisper>=1.0"]
 web = ["fastapi>=0.110", "uvicorn>=0.27", "python-multipart>=0.0.9"]
 ingest = ["yt-dlp>=2024.1.1"]
 trends = ["httpx>=0.27"]
+reframe = ["mediapipe>=0.10", "numpy"]   # pose-based subject centring (needs libEGL on Linux)
 dev = ["pytest>=8", "httpx>=0.27"]
 all = ["shortforge[whisper,web,ingest,trends]"]
 

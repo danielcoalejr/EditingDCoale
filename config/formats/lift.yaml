@@ -1,0 +1,20 @@
+# Lift / gym day-in-the-life. Voiceover-first: no captions from clip audio (you add VO + captions after),
+# clip sound kept as a quiet bed, rapid flash-cut intro, clean bright look, white text only.
+id: lift
+display_name: Lift — day in the life
+flash_intro:
+  count: 30
+  shot_seconds: 0.1        # 3 frames each at 30 fps -> 3 s strobe montage
+  mute: true
+hook_text: null            # set e.g. "Day in the life" to add a white opener title after the flashes
+captions: false
+source_audio_db: -14       # gym ambience under the voiceover; set to -60 for silence
+pacing:
+  target_duration: 35
+  max_duration: 59
+keep_broll: true
+broll_shot_seconds: 1.6
+outro:
+  text: ""                 # e.g. your handle; white text over the last shot
+  seconds: 2.0
+  fade_out: 0.6

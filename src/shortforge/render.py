@@ -74,9 +74,10 @@ def render_master(source: Path, media: MediaInfo, plan: EditPlan, out: Path, log
         zoom = f"crop=iw/{z:.4f}:ih/{z:.4f}," if z > 1.001 else ""
         parts.append(f"[{k}:v]setpts=PTS-STARTPTS,{zoom}scale={w}:{h},setsar=1,fps={FPS}[v{k}]")
         if media.has_audio:
+            mute = ",volume=0" if (c.role == "flash" and plan.flash_audio == "mute") else ""
             parts.append(f"[{k}:a]asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,"
                          f"apad,atrim=duration={c.duration:.3f},"
-                         f"afade=t=in:d=0.012,afade=t=out:st={max(0.0, c.duration - 0.012):.3f}:d=0.012[a{k}]")
+                         f"afade=t=in:d=0.012,afade=t=out:st={max(0.0, c.duration - 0.012):.3f}:d=0.012{mute}[a{k}]")
             labels.append(f"[v{k}][a{k}]")
         else:
             labels.append(f"[v{k}]")
@@ -85,9 +86,19 @@ def render_master(source: Path, media: MediaInfo, plan: EditPlan, out: Path, log
     parts.append(f"{''.join(labels)}concat=n={n}:v=1:a={a_flag}[vcat]" + ("[acat]" if a_flag else ""))
     sp = plan.speed if abs(plan.speed - 1.0) > 1e-3 else None
     parts.append(f"[vcat]setpts=PTS/{sp}[vsp]" if sp else "[vcat]null[vsp]")
-    parts.append(_reframe_chain(plan.reframe, w, h, plan.crop_x_bias, "vsp", "vout"))
+    parts.append(_reframe_chain(plan.reframe, w, h, plan.crop_x_bias, "vsp", "vre"))
+    total = plan.output_duration
+    post = [plan.grade] if plan.grade else []
+    if plan.fade_out > 0:
+        post.append(f"fade=t=out:st={max(0.0, total - plan.fade_out):.3f}:d={plan.fade_out:.3f}")
+    parts.append(f"[vre]{','.join(post) or 'null'}[vout]")
     if a_flag:
-        parts.append(f"[acat]{_atempo_chain(sp)}[aout]" if sp else "[acat]anull[aout]")
+        apost = [_atempo_chain(sp)] if sp else []
+        if abs(plan.source_audio_db) > 0.01:
+            apost.append(f"volume={plan.source_audio_db}dB")
+        if plan.fade_out > 0:
+            apost.append(f"afade=t=out:st={max(0.0, total - plan.fade_out):.3f}:d={plan.fade_out:.3f}")
+        parts.append(f"[acat]{','.join(apost) or 'anull'}[aout]")
 
     cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *seek_inputs]
     if not a_flag:

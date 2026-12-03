@@ -5,6 +5,7 @@ Caption styles (brand captions.style, or a trend override):
   karaoke   chunk shown whole, colour sweeps across words as they are spoken
   phrase    clean 1-2 line phrases, fade in; most readable
   minimal   smaller, lower, no highlight
+  reveal    words appear one at a time as they're spoken, one solid colour (layout never jumps)
 All placement is clamped inside the platform safe zone.
 """
 from __future__ import annotations
@@ -15,7 +16,7 @@ from pathlib import Path
 from .config import BrandPreset, PlatformSpec
 from .models import EditPlan, TextOverlay, Transcript, Word
 
-STYLES = ("word_pop", "karaoke", "phrase", "minimal")
+STYLES = ("word_pop", "karaoke", "phrase", "minimal", "reveal")
 
 
 def ass_color(hex_color: str, alpha: float = 0.0) -> str:
@@ -62,6 +63,9 @@ def remap_words(words: list[Word], plan: EditPlan) -> list[OutWord]:
     offset = 0.0
     sp = max(plan.speed, 0.01)
     for ci, c in enumerate(plan.cuts):
+        if c.role == "flash":          # no captions over the 0.1 s flash-intro shots
+            offset += c.duration / sp
+            continue
         for w in words:
             mid = (w.start + w.end) / 2
             if c.start <= mid < c.end:
@@ -107,6 +111,14 @@ def build_ass(plan: EditPlan, transcript: Transcript, brand: BrandPreset, plat: 
     size = int(c.font_size * (0.8 if style == "minimal" else 1.0))
     bold = -1 if c.bold else 0
     ml, mr = plat.safe_zone.left + 20, plat.safe_zone.right + 20
+    if o.box_opacity > 0:
+        hook_style = (f"Style: Hook,{o.font},{o.font_size},{ass_color(o.color)},{ass_color(o.color)},"
+                      f"{ass_color(o.box_color, 1 - o.box_opacity)},{ass_color(o.box_color, 1 - o.box_opacity)},"
+                      f"-1,0,0,0,100,100,0,0,3,18,0,5,{ml},{mr},0,1")
+    else:  # clean look: plain text, thin dark edge + soft drop shadow for legibility, no box
+        hook_style = (f"Style: Hook,{o.font},{o.font_size},{ass_color(o.color)},{ass_color(o.color)},"
+                      f"{ass_color('#000000', 0.55)},{ass_color('#000000', 0.6)},"
+                      f"-1,0,0,0,100,100,0,0,1,1.5,3,5,{ml},{mr},0,1")
     head = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {plat.width}
@@ -119,7 +131,7 @@ YCbCr Matrix: TV.709
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Cap,{c.font},{size},{ass_color(c.primary_color)},{ass_color(c.highlight_color)},{ass_color(c.outline_color)},{ass_color('#000000', 0.5)},{bold},0,0,0,100,100,0,0,1,{c.outline},{c.shadow},5,{ml},{mr},0,1
 Style: Kara,{c.font},{size},{ass_color(c.highlight_color)},{ass_color(c.primary_color)},{ass_color(c.outline_color)},{ass_color('#000000', 0.5)},{bold},0,0,0,100,100,0,0,1,{c.outline},{c.shadow},5,{ml},{mr},0,1
-Style: Hook,{o.font},{o.font_size},{ass_color(o.color)},{ass_color(o.color)},{ass_color(o.box_color, 1 - o.box_opacity)},{ass_color(o.box_color, 1 - o.box_opacity)},-1,0,0,0,100,100,0,0,3,18,0,5,{ml},{mr},0,1
+{hook_style}
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -142,6 +154,13 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     parts = [f"{{\\c{hi}\\fscx112\\fscy112\\t(0,90,\\fscx100\\fscy100)}}{t}{{\\r}}" if i == k else t
                              for i, t in enumerate(texts)]
                     lines.append(f"Dialogue: 1,{ass_time(w.start)},{ass_time(w_end)},Cap,,0,0,0,,{{{pos}}}" + " ".join(parts))
+            elif style == "reveal":
+                for k, w in enumerate(ch):
+                    w_end = ch[k + 1].start if k + 1 < len(ch) else end
+                    shown = " ".join(texts[: k + 1])
+                    hidden = " ".join(texts[k + 1:])
+                    body = shown + (f" {{\\alpha&HFF&}}{hidden}" if hidden else "")
+                    lines.append(f"Dialogue: 1,{ass_time(w.start)},{ass_time(w_end)},Cap,,0,0,0,,{{{pos}}}" + body)
             elif style == "karaoke":
                 ks = []
                 for k, w in enumerate(ch):
@@ -170,9 +189,10 @@ def _overlay_line(ov: TextOverlay, brand: BrandPreset, plat: PlatformSpec) -> st
                 f"{{\\pos({x},{y}){anim}}}" + "\\N".join(lines))
     text = _esc(raw)
     if ov.kind == "label":
-        size = int(o.font_size * 0.72)
+        size = int(o.font_size * 0.9)
         y = _y_for(o.position, o.font_size, plat) + int(o.font_size * 1.35)
-        anim = f"\\fs{size}\\bord10\\fad(150,150)"
+        bord = "\\bord10" if o.box_opacity > 0 else ""
+        anim = f"\\fs{size}{bord}\\fad(150,150)"
         return f"Dialogue: 2,{ass_time(ov.start)},{ass_time(ov.end)},Hook,,0,0,0,,{{\\pos({x},{y}){anim}}}{text}"
     if ov.kind == "cta":
         y = _y_for(o.position, o.font_size, plat)   # hook slot is free by the end; never collides with captions

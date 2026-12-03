@@ -57,3 +57,14 @@ def test_stats_card_and_label_overlays():
     y = int(stats.split("\\pos(")[1].split(")")[0].split(",")[1])
     assert y < plat.height * 0.4                       # card stays in the upper part of the frame
     assert any("\\fs" in l and "MILE 1" in l for l in ass.splitlines())
+
+
+def test_no_captions_on_flash_shots_and_reveal_is_one_colour():
+    brand, plat = get_brand("danny_cole"), get_platform("tiktok")
+    t = make_transcript([(0.0, "hello there friend")], word_dur=0.3, gap=0.0)
+    plan = EditPlan(brand=brand.id, caption_style="reveal",
+                    cuts=[Cut(start=0.0, end=0.1, role="flash"), Cut(start=0.0, end=1.0)])
+    words = remap_words(t.all_words(), plan)
+    assert words and all(w.cut_index == 1 for w in words) and words[0].start >= 0.1
+    ass = build_ass(plan, t, brand, plat)
+    assert "\\alpha&HFF&" in ass and "\\c&" not in ass      # hidden-until-spoken, no colour switches

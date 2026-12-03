@@ -123,3 +123,23 @@ def escape_filter_path(p: Path) -> str:
     """Escape a path for use inside an ffmpeg filtergraph option value."""
     s = str(p.resolve())
     return s.replace("\\", "/").replace(":", r"\:").replace("'", r"\'").replace(",", r"\,")
+
+
+_STAT = re.compile(r"pts_time:([\d.]+)")
+
+
+def frame_stats(path: Path, fps: float = 4.0) -> list[tuple[float, float, float]]:
+    """Sampled (time, mean luma 0-255, frame-to-frame luma change) — cheap 'is this shot usable
+    and does it move' signal used to pick flash-intro shots."""
+    out = run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-an",
+               "-vf", f"fps={fps},scale=96:-2,signalstats,metadata=print:file=-", "-f", "null", "-"])
+    rows, t, yavg = [], None, None
+    for line in out.splitlines():
+        if "pts_time:" in line:
+            m = _STAT.search(line)
+            t = float(m.group(1)) if m else None
+        elif "lavfi.signalstats.YAVG=" in line:
+            yavg = float(line.split("=")[1])
+        elif "lavfi.signalstats.YDIF=" in line and t is not None and yavg is not None:
+            rows.append((t, yavg, float(line.split("=")[1])))
+    return rows

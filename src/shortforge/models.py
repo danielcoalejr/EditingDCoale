@@ -140,7 +140,7 @@ class Cut(BaseModel):
     """A kept span of the source, in output order."""
     start: float
     end: float
-    role: Literal["hook", "body", "payoff"] = "body"
+    role: Literal["flash", "hook", "body", "payoff"] = "body"   # flash = rapid-fire intro montage shot
     zoom: float = 1.0      # punch-in factor; alternating zooms create visual change on talking heads
 
     @property
@@ -185,6 +185,11 @@ class EditPlan(BaseModel):
     outro_clip: Optional[str] = None
     music_bed: Optional[str] = None
     music_volume_db: float = -18.0
+    grade: Optional[str] = None          # ffmpeg filter chain applied to the 9:16 master (colour look)
+    flash_audio: Literal["mute", "source"] = "mute"   # sound under flash-intro shots
+    source_audio_db: float = 0.0         # level of the clips' own sound (e.g. -14 = low bed under a voiceover)
+    fade_out: float = 0.0                # seconds of fade to black + silence at the very end
+    format: Optional[str] = None         # format preset used (config/formats/<id>.yaml)
     title: str = ""
     description: str = ""
     hashtags: list[str] = Field(default_factory=list)
@@ -237,6 +242,7 @@ class Job(BaseModel):
     )
     exports: list[ExportResult] = Field(default_factory=list)
     notes: str = ""
+    format: Optional[str] = None   # e.g. "lift" / "run" (config/formats/)
 
     @property
     def status(self) -> str:

@@ -1,0 +1,21 @@
+# Run / "come run with me": talking-while-running with check-ins, b-roll breathers,
+# flash-cut intro, word-by-word white captions, clean bright look.
+id: run
+display_name: Run — come run with me
+flash_intro:
+  count: 30
+  shot_seconds: 0.1
+  mute: true
+captions: true
+caption_style: reveal
+source_audio_db: 0
+pacing:
+  max_pause: 0.7           # leave breathing room between lines
+  cut_padding: 0.18
+  target_duration: 35
+keep_broll: true
+broll_shot_seconds: 2.2
+outro:
+  text: ""
+  seconds: 2.0
+  fade_out: 0.6

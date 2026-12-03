@@ -25,26 +25,28 @@ hook:
   keywords: ["stop", "mistake", "secret", "how i", "you're", "don't", "every day", "the truth", "why", "simple", "fix"]
   templates: ["The {topic} tip nobody gives you", "Do this for your {topic}"]
 
+# Text rule: one solid colour, white. Words appear as they're spoken (reveal). Thin dark edge +
+# soft shadow only for legibility. Swap `font` once you pick yours (drop the file in assets/fonts/).
 captions:
-  style: phrase
-  font: Inter ExtraBold
-  font_size: 74
+  style: reveal
+  font: Inter SemiBold
+  font_size: 70
   bold: true
   uppercase: false
   primary_color: "#FFFFFF"
-  highlight_color: "#7CFFB2"
-  outline_color: "#111111"
-  outline: 4
-  shadow: 1
+  highlight_color: "#FFFFFF"
+  outline_color: "#000000"
+  outline: 1.5
+  shadow: 2.5
   words_per_chunk: 4
   position: 0.70
 
 overlay_text:
-  font: Inter ExtraBold
-  font_size: 84
-  color: "#111111"
-  box_color: "#FFFFFF"
-  box_opacity: 0.95
+  font: Inter SemiBold
+  font_size: 80
+  color: "#FFFFFF"
+  box_color: "#000000"
+  box_opacity: 0           # no box: clean white text with a soft shadow
   uppercase: false
   position: 0.16
 
@@ -58,8 +60,8 @@ assets:
 
 trend_policy:
   enabled: true
-  allow_caption_style_override: true
-  allowed_caption_styles: [phrase, karaoke, minimal]
+  allow_caption_style_override: false   # text style is fixed: white reveal
+  allowed_caption_styles: [reveal]
   allow_duration_override: true
   min_weight: 0.3
   max_signals: 3
@@ -67,3 +69,6 @@ trend_policy:
 hashtags: ["#fitness", "#gymtok", "#lifestyle"]
 cta: "Follow for more"
 title_template: "{hook}"
+# Clean, bright look: lift mids a touch, gentle contrast, slightly richer colour, light sharpening
+# for a crisp 1080p export from 4K phone footage.
+grade: "eq=gamma=1.05:contrast=1.04:saturation=1.06,unsharp=5:5:0.35:5:5:0"

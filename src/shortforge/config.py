@@ -98,6 +98,38 @@ class BrandPreset(BaseModel):
     hashtags: list[str] = Field(default_factory=list)
     cta: str = ""
     title_template: str = "{hook}"
+    grade: Optional[str] = None         # ffmpeg colour-grade chain for this brand's look
+
+
+# ---------------------------------------------------------------------------- format
+class FlashIntro(BaseModel):
+    count: int = 30
+    shot_seconds: float = 0.1     # 0.1 s = 3 frames at 30 fps
+    mute: bool = True             # silence under the flashes (music/voiceover goes on top later)
+    min_brightness: float = 28.0  # skip near-black frames (mean luma 0-255)
+    max_brightness: float = 235.0
+
+
+class OutroPreset(BaseModel):
+    text: str = ""                # white end text, e.g. your handle; "" = none
+    seconds: float = 2.0
+    fade_out: float = 0.6
+
+
+class FormatPreset(BaseModel):
+    """A repeatable video recipe (Lift, Run, ...) layered on top of a brand preset."""
+    id: str
+    display_name: str = ""
+    flash_intro: Optional[FlashIntro] = None
+    hook_text: Optional[str] = None       # fixed opener title, e.g. "Day in the life"
+    captions: bool = True                 # False for voiceover-first edits (captions added after VO)
+    caption_style: Optional[str] = None
+    source_audio_db: float = 0.0
+    grade: Optional[str] = None           # overrides the brand look
+    pacing: dict = Field(default_factory=dict)   # overrides for brand.pacing fields
+    keep_broll: bool = True               # keep non-speech footage (b-roll) in the body
+    broll_shot_seconds: float = 1.6
+    outro: Optional[OutroPreset] = None
 
 
 # -------------------------------------------------------------------------- platform
@@ -155,6 +187,24 @@ def load_settings(config_dir: Path = CONFIG_DIR) -> dict:
     return _load_yaml(p) if p.exists() else {}
 
 
+@lru_cache(maxsize=None)
+def load_formats(config_dir: Path = CONFIG_DIR) -> dict[str, FormatPreset]:
+    out: dict[str, FormatPreset] = {}
+    for p in sorted((config_dir / "formats").glob("*.y*ml")):
+        data = _load_yaml(p)
+        data.setdefault("id", p.stem)
+        f = FormatPreset.model_validate(data)
+        out[f.id] = f
+    return out
+
+
+def get_format(format_id: str) -> FormatPreset:
+    fm = load_formats()
+    if format_id not in fm:
+        raise KeyError(f"Unknown format '{format_id}'. Known: {', '.join(fm) or 'none'}")
+    return fm[format_id]
+
+
 def get_brand(brand_id: str) -> BrandPreset:
     brands = load_brands()
     if brand_id not in brands:
@@ -181,3 +231,4 @@ def clear_caches() -> None:
     load_brands.cache_clear()
     load_platforms.cache_clear()
     load_settings.cache_clear()
+    load_formats.cache_clear()

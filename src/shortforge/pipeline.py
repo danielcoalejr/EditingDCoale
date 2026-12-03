@@ -16,9 +16,9 @@ from typing import Callable, Optional
 
 from . import ffmpeg
 from .analyze import analyze
-from .config import get_brand, get_platform, resolve_path
+from .config import get_brand, get_format, get_platform, resolve_path
 from .models import Analysis, EditPlan, GraphicOverlay, Job, StageName, StageStatus, Transcript, utcnow
-from .planner import build_plan
+from .planner import apply_format, build_plan
 from .render import export_platform, render_master
 from .skills.registry import run_skill_command, stage_config
 from .storage import JobStore
@@ -139,7 +139,20 @@ def run_job(store: JobStore, job_id: str, force: bool = False, from_stage: Optio
         store.write_model(job.id, "trends.json", snap)
         for w in snap.warnings:
             log.warning("trends: %s", w)
-        plan = build_plan(brand, plats, job.source.media, t, a, select_signals(snap, brand), jd, seed=job.id)
+        fmt = get_format(job.format) if job.format else None
+        b = brand
+        if fmt and fmt.pacing:
+            b = brand.model_copy(update={"pacing": brand.pacing.model_copy(update=fmt.pacing)})
+        plan = build_plan(b, plats, job.source.media, t, a, select_signals(snap, b), jd, seed=job.id)
+        if fmt:
+            import json as _json
+            clips_p = jd / "clips.json"
+            clips = _json.loads(clips_p.read_text()) if clips_p.exists() else None
+            stats = ffmpeg.frame_stats(source)
+            cap = min([b.pacing.max_duration] + [p.max_duration for p in plats])
+            plan = apply_format(plan, fmt, b, job.source.media, t, stats, clips, cap)
+        elif b.grade:
+            plan.grade = b.grade
         _enrich(plan, store, job, t)
         store.write_model(job.id, "plan.json", plan)
         return "builtin"

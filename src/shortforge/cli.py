@@ -44,6 +44,11 @@ def cmd_process(args):
         except DuplicateSource as d:
             print(f"skip {src}: duplicate of job {d.job_id} (use --allow-duplicate or `run {d.job_id} --force`)")
             continue
+        if args.format:
+            from .config import get_format
+            get_format(args.format)
+            job.format = args.format
+            store.save(job)
         if args.transcript:
             dst = store.dir(job.id) / f"transcript.sidecar{Path(args.transcript).suffix}"
             dst.write_bytes(Path(args.transcript).read_bytes())
@@ -126,6 +131,15 @@ def cmd_platforms(args):
     for p in load_platforms().values():
         print(f"{p.id:<16} {p.width}x{p.height}@{p.fps} max {p.max_duration:.0f}s  {p.video_bitrate}  "
               f"{p.loudness_lufs} LUFS  safe={p.safe_zone.model_dump()}")
+
+
+def cmd_formats(args):
+    from .config import load_formats
+    for f in load_formats().values():
+        fi = f.flash_intro
+        flash = f"flash {fi.count}x{fi.shot_seconds}s" if fi else "no flash intro"
+        print(f"{f.id:<8} {f.display_name:<28} {flash:<18} captions={'on' if f.captions else 'off (VO)'}  "
+              f"clip audio {f.source_audio_db:+.0f} dB")
 
 
 def cmd_skills(args):
@@ -217,6 +231,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--rotate", action="append", metavar="FILE=DEG",
                    help="fix a clip with missing orientation metadata, e.g. IMG_1110.MOV=90 (repeatable)")
     p.add_argument("--name", help="display name for a --sequence job")
+    p.add_argument("-f", "--format", help="format recipe from config/formats/ (e.g. lift, run)")
     p.set_defaults(fn=cmd_process)
 
     p = sub.add_parser("ingest", help="intake only; prints job ids")
@@ -246,6 +261,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("brands", help="list brand presets").set_defaults(fn=cmd_brands)
     sub.add_parser("platforms", help="list platform specs").set_defaults(fn=cmd_platforms)
+    sub.add_parser("formats", help="list format recipes (lift, run, ...)").set_defaults(fn=cmd_formats)
     sub.add_parser("skills", help="stage -> skill mapping + verification status").set_defaults(fn=cmd_skills)
     sub.add_parser("doctor", help="check dependencies and credentials").set_defaults(fn=cmd_doctor)
 

@@ -398,3 +398,145 @@ def package(plan: EditPlan, brand: BrandPreset, transcript: Transcript, hook_tex
     plan.title = title[:95] if title else brand.display_name
     plan.description = "\n\n".join(x for x in [hook_text.rstrip("…"), brand.cta] if x)
     plan.hashtags = list(dict.fromkeys(hashtags))
+
+
+# --------------------------------------------------------------------------- formats
+FRAME = 1.0 / 30
+
+
+def _snap(t: float) -> float:
+    return round(round(t / FRAME) * FRAME, 4)
+
+
+def _clip_spans(clips: Optional[list[dict]], duration: float) -> list[Span]:
+    if clips:
+        return [Span(start=c["start"], end=c["end"]) for c in clips]
+    return [Span(start=0.0, end=duration)]
+
+
+def _usable(stats, lo: float, hi: float, span: Span, margin: float = 0.25):
+    return [r for r in stats if span.start + margin <= r[0] <= span.end - margin and lo <= r[1] <= hi]
+
+
+def pick_flash_shots(stats: list[tuple[float, float, float]], clips: Optional[list[dict]], duration: float,
+                     count: int, shot: float, lo: float, hi: float) -> list[Cut]:
+    """Spread `count` flash shots across the whole shoot, in order. Round-robin over clips so every
+    clip shows up; within a clip prefer bright-enough, high-motion moments, spaced apart."""
+    spans = _clip_spans(clips, duration)
+    per_clip = [sorted(_usable(stats, lo, hi, sp), key=lambda r: -r[2]) for sp in spans]
+    chosen: list[float] = []
+    k = 0
+    while len(chosen) < count and any(per_clip):
+        bucket = per_clip[k % len(per_clip)]
+        k += 1
+        while bucket:
+            t = bucket.pop(0)[0]
+            if all(abs(t - c) >= 0.6 for c in chosen):
+                chosen.append(t)
+                break
+    if len(chosen) < count:  # very little footage: evenly spaced fallback
+        step = duration / (count + 1)
+        chosen += [step * (i + 1) for i in range(count - len(chosen))]
+    shot = max(FRAME, _snap(shot))
+    return [Cut(start=_snap(t), end=round(_snap(t) + shot, 4), role="flash") for t in sorted(chosen)[:count]]
+
+
+def montage_cuts(stats, clips: Optional[list[dict]], duration: float, target: float, shot: float,
+                 lo: float, hi: float) -> list[Cut]:
+    """Visual-only body (no talking): one best window per clip, chronological; fills to ~target."""
+    spans = _clip_spans(clips, duration)
+    per = max(1, int(round(target / (shot * len(spans))))) if spans else 1
+    cuts: list[Cut] = []
+    for sp in spans:
+        L = min(shot, sp.duration - 0.2)
+        if L < 0.5:
+            continue
+        rows = _usable(stats, lo, hi, sp, margin=0.1) or [(sp.start + sp.duration / 2, 128, 0)]
+        # score windows by mean motion; take up to `per` non-overlapping windows
+        cands = []
+        for r in rows:
+            a = max(sp.start + 0.1, min(r[0] - L / 2, sp.end - 0.1 - L))
+            win = [x[2] for x in rows if a <= x[0] <= a + L]
+            cands.append((sum(win) / max(1, len(win)), a))
+        picked: list[float] = []
+        for _, a in sorted(cands, reverse=True):
+            if len(picked) >= per:
+                break
+            if all(abs(a - p) >= L for p in picked):
+                picked.append(a)
+        cuts += [Cut(start=round(a, 3), end=round(a + L, 3)) for a in sorted(picked)]
+    # too long -> drop evenly
+    while cuts and sum(c.duration for c in cuts) > target * 1.15 and len(cuts) > 3:
+        cuts.pop(len(cuts) // 2)
+    return cuts
+
+
+def apply_format(plan: EditPlan, fmt, brand: BrandPreset, media: MediaInfo, transcript: Transcript,
+                 stats: list, clips: Optional[list[dict]], max_duration: float) -> EditPlan:
+    why = plan.rationale
+    plan.format = fmt.id
+    plan.grade = fmt.grade or brand.grade
+    plan.captions_enabled = fmt.captions and plan.captions_enabled
+    if fmt.caption_style:
+        plan.caption_style = fmt.caption_style
+    plan.source_audio_db = fmt.source_audio_db
+    lo = fmt.flash_intro.min_brightness if fmt.flash_intro else 28.0
+    hi = fmt.flash_intro.max_brightness if fmt.flash_intro else 235.0
+    has_speech = bool(transcript.all_words())
+    why.append(f"Format '{fmt.id}': captions {'on' if plan.captions_enabled else 'off (voiceover first)'}, "
+               f"clip audio {fmt.source_audio_db:+.0f} dB, grade {'on' if plan.grade else 'off'}.")
+
+    if not has_speech and stats:
+        plan.cuts = montage_cuts(stats, clips, media.duration, brand.pacing.target_duration,
+                                 fmt.broll_shot_seconds, lo, hi)
+        for i, c in enumerate(plan.cuts):
+            c.zoom = 1.0  # no punch-ins on a visual montage; keep it clean
+        plan.text_overlays = [o for o in plan.text_overlays if o.kind != "hook"]
+        why.append(f"No speech: visual montage, {len(plan.cuts)} shots ({fmt.broll_shot_seconds}s, best motion per clip).")
+    elif fmt.keep_broll and clips and stats:
+        words = transcript.all_words()
+        silent = [c for c in clips if not any(c["start"] <= w.start < c["end"] for w in words)]
+        body = [c for c in plan.cuts]
+        added = 0
+        for c in silent:
+            win = montage_cuts(stats, [c], media.duration, fmt.broll_shot_seconds, fmt.broll_shot_seconds, lo, hi)[:1]
+            for b in win:
+                idx = next((i for i, x in enumerate(body) if x.role != "hook" and x.start > b.start), len(body))
+                body.insert(idx, b)
+                added += 1
+        plan.cuts = body
+        if added:
+            why.append(f"Kept {added} b-roll shot(s) from clips with no talking.")
+
+    # trim body to the cap minus the flash intro, so intro + body never exceeds the platform cap
+    flash_len = fmt.flash_intro.count * max(FRAME, _snap(fmt.flash_intro.shot_seconds)) if fmt.flash_intro else 0.0
+    total, kept = 0.0, []
+    for c in plan.cuts:
+        if total + c.duration > max_duration - flash_len:
+            break
+        kept.append(c)
+        total += c.duration
+    plan.cuts = kept
+
+    shift = 0.0
+    if fmt.flash_intro and stats:
+        fi = fmt.flash_intro
+        flashes = pick_flash_shots(stats, clips, media.duration, fi.count, fi.shot_seconds, lo, hi)
+        plan.cuts = flashes + plan.cuts
+        plan.flash_audio = "mute" if fi.mute else "source"
+        shift = sum(c.duration for c in flashes)
+        why.append(f"Flash intro: {len(flashes)} x {fi.shot_seconds}s shots ({shift:.1f}s) spread across the shoot.")
+    for o in plan.text_overlays:
+        o.start, o.end = round(o.start + shift, 3), round(o.end + shift, 3)
+    if fmt.hook_text:
+        plan.text_overlays = [o for o in plan.text_overlays if o.kind != "hook"]
+        plan.text_overlays.insert(0, TextOverlay(text=fmt.hook_text, start=shift, end=shift + 2.5, kind="hook"))
+    end = plan.output_duration
+    if fmt.outro:
+        plan.text_overlays = [o for o in plan.text_overlays if o.kind != "cta"]
+        if fmt.outro.text:
+            plan.text_overlays.append(TextOverlay(text=fmt.outro.text, start=max(shift, end - fmt.outro.seconds),
+                                                  end=end, kind="cta"))
+        plan.fade_out = fmt.outro.fade_out
+    why.append(f"Final: {len(plan.cuts)} shots, {plan.output_duration:.1f}s.")
+    return plan

@@ -1,0 +1,146 @@
+"""Portal montage: every new shot cuts in full screen while the previous frame, with its own window,
+shrinks into a box that keeps receding, so the trip builds a tunnel of earlier shots.
+
+    render_portal(shots, out, beats=...)   # shots: [Shot(path, start, dur), ...]
+
+Frames are composited in numpy/OpenCV (the recursion is awkward to express as one ffmpeg graph):
+each source is decoded by its own ffmpeg reader (tone-mapped, cropped to 9:16), and the result is
+piped to one ffmpeg encode that also applies the grade. Editorial choices (which shots, how long,
+the grade) belong to the caller; this module only executes them.
+"""
+from __future__ import annotations
+
+import math
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+
+from . import ffmpeg
+
+
+@dataclass
+class Shot:
+    path: Path
+    start: float          # source seconds
+    dur: float            # seconds on screen as the full-frame shot
+    focus_x: float = 0.5  # where to centre the 9:16 crop in a landscape / wider source
+
+
+@dataclass
+class PortalStyle:
+    width: int = 1080
+    height: int = 1920
+    fps: int = 30
+    first_scale: float = 0.86      # the window's size the frame after the cut
+    decay: float = 0.95            # per second: scale = first_scale * exp(-decay * age)
+    min_scale: float = 0.10        # windows smaller than this are dropped
+    depth: int = 4                 # how many nested windows can be visible at once
+    centre: tuple[float, float] = (0.5, 0.52)   # where a fresh window sits
+    drift: tuple[float, float] = (0.0, 0.14)    # how far it travels as it shrinks (fraction of frame)
+    grade: str = ""                # ffmpeg filter chain applied on encode
+
+
+def window_scale(age: float, st: PortalStyle) -> float:
+    return st.first_scale * math.exp(-st.decay * max(0.0, age))
+
+
+class _Reader:
+    """Sequential RGB frames of one shot's source, from `start`, for `dur` seconds (padded with the
+    last frame), tone-mapped and cropped/scaled to fill the output frame."""
+
+    def __init__(self, shot: Shot, dur: float, st: PortalStyle):
+        info = ffmpeg.probe(shot.path)
+        W, H = st.width, st.height
+        sdr = ffmpeg.sdr_chain(info.color_transfer)
+        vf = ",".join(x for x in [
+            sdr,
+            f"scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos",
+            f"crop={W}:{H}:(iw-{W})*{shot.focus_x}:(ih-{H})/2",
+            f"fps={st.fps}", "format=rgb24"] if x)
+        self.n = W * H * 3
+        self.shape = (H, W, 3)
+        self.p = subprocess.Popen(
+            ["ffmpeg", "-v", "error", "-ss", f"{shot.start:.3f}", "-t", f"{dur:.3f}", "-i", str(shot.path),
+             "-vf", vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.last: Optional[np.ndarray] = None
+
+    def next(self) -> np.ndarray:
+        buf = self.p.stdout.read(self.n) if self.p.stdout else b""
+        if len(buf) == self.n:
+            self.last = np.frombuffer(buf, np.uint8).reshape(self.shape)
+        if self.last is None:
+            self.last = np.zeros(self.shape, np.uint8)
+        return self.last
+
+    def close(self) -> None:
+        if self.p.stdout:
+            self.p.stdout.close()
+        self.p.wait()
+
+
+def _paste(dst: np.ndarray, src: np.ndarray, s: float, age: float, st: PortalStyle) -> None:
+    import cv2
+    H, W = dst.shape[:2]
+    w, h = max(2, int(W * s)), max(2, int(H * s))
+    small = cv2.resize(src, (w, h), interpolation=cv2.INTER_AREA)
+    k = 1.0 - s / st.first_scale                      # 0 fresh -> 1 tiny
+    cx = (st.centre[0] + st.drift[0] * k) * W
+    cy = (st.centre[1] + st.drift[1] * k) * H
+    x0, y0 = int(round(cx - w / 2)), int(round(cy - h / 2))
+    x0, y0 = min(max(0, x0), W - w), min(max(0, y0), H - h)
+    dst[y0:y0 + h, x0:x0 + w] = small
+
+
+def render_portal(shots: list[Shot], out: Path, st: Optional[PortalStyle] = None,
+                  audio: Optional[Path] = None, audio_start: float = 0.0, crf: int = 14) -> Path:
+    st = st or PortalStyle()
+    cuts = np.cumsum([0.0] + [s.dur for s in shots])
+    total = float(cuts[-1])
+    # how long each shot stays visible: its own time plus the time its window takes to vanish
+    linger = math.log(st.first_scale / st.min_scale) / st.decay
+    readers: dict[int, _Reader] = {}
+    enc = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+           "-s", f"{st.width}x{st.height}", "-r", str(st.fps), "-i", "-"]
+    if audio:
+        enc += ["-ss", f"{audio_start:.3f}", "-i", str(audio)]
+    vf = ",".join(x for x in [st.grade, "format=yuv420p"] if x)
+    enc += ["-vf", vf, "-c:v", "libx264", "-preset", "slow", "-crf", str(crf),
+            "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+            "-movflags", "+faststart"]
+    enc += (["-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", "192k", "-shortest"] if audio else [])
+    enc += ["-t", f"{total:.3f}", str(out)]
+    out.parent.mkdir(parents=True, exist_ok=True)
+    pe = subprocess.Popen(enc, stdin=subprocess.PIPE)
+    try:
+        for f in range(int(round(total * st.fps))):
+            t = f / st.fps
+            k = int(np.searchsorted(cuts, t, side="right") - 1)
+            k = min(k, len(shots) - 1)
+            live = [j for j in range(max(0, k - st.depth), k + 1)
+                    if j == k or window_scale(t - cuts[j + 1], st) >= st.min_scale]
+            for j in live:
+                if j not in readers:
+                    readers[j] = _Reader(shots[j], shots[j].dur + linger + 0.5, st)
+            frames = {j: readers[j].next() for j in live}
+            for j in [j for j in readers if j not in live]:
+                readers.pop(j).close()
+            img = frames[live[0]].copy()
+            for a, b in zip(live, live[1:]):
+                nxt = frames[b].copy()
+                # window b-1 opened at the cut into b
+                age = t - cuts[b]
+                _paste(nxt, img, window_scale(age, st), age, st)
+                img = nxt
+            pe.stdin.write(img.tobytes())
+    finally:
+        for r in readers.values():
+            r.close()
+        pe.stdin.close()
+        pe.wait()
+    if pe.returncode:
+        raise RuntimeError(f"portal encode failed ({pe.returncode})")
+    return out

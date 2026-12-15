@@ -45,6 +45,7 @@ class PortalStyle:
     centre: tuple[float, float] = (0.5, 0.52)   # where a fresh window sits
     drift: tuple[float, float] = (0.0, 0.14)    # how far it travels as it shrinks (fraction of frame)
     grade: str = ""                # ffmpeg filter chain applied on encode
+    step: int = 1                  # hold each composited frame this many frames (3 at 30fps = 10fps stop-motion)
 
 
 def window_scale(age: float, st: PortalStyle) -> float:
@@ -169,6 +170,7 @@ def render_portal(shots: list[Shot], out: Path, st: Optional[PortalStyle] = None
     enc += ["-t", f"{total:.3f}", str(out)]
     out.parent.mkdir(parents=True, exist_ok=True)
     pe = subprocess.Popen(enc, stdin=subprocess.PIPE)
+    prev, prev_k = None, -1
     try:
         for f in range(int(round(total * st.fps))):
             t = f / st.fps
@@ -180,6 +182,11 @@ def render_portal(shots: list[Shot], out: Path, st: Optional[PortalStyle] = None
                 if j not in readers:
                     readers[j] = _reader(shots[j], shots[j].dur + linger + 0.5, st)
             frames = {j: readers[j].next() for j in live}
+            if st.step > 1 and f % st.step and f > 0 and prev is not None and k == prev_k:
+                pe.stdin.write(prev)
+                for j in [j for j in readers if j not in live]:
+                    readers.pop(j).close()
+                continue
             for j in [j for j in readers if j not in live]:
                 readers.pop(j).close()
             img = frames[live[0]].copy()
@@ -189,7 +196,8 @@ def render_portal(shots: list[Shot], out: Path, st: Optional[PortalStyle] = None
                 age = t - cuts[b]
                 _paste(nxt, img, window_scale(age, st), age, st, shots[b].window)
                 img = nxt
-            pe.stdin.write(img.tobytes())
+            prev, prev_k = img.tobytes(), k
+            pe.stdin.write(prev)
     finally:
         for r in readers.values():
             r.close()

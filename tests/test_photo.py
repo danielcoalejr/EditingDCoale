@@ -22,3 +22,19 @@ def test_neutral_look_keeps_greys_grey():
     grey = np.full((32, 32, 3), 128, np.uint8)
     out = enhance(grey, Look.neutral()).astype(int)
     assert abs(out[..., 0] - out[..., 2]).max() <= 3
+
+
+def test_match_grade_moves_towards_reference_without_banding():
+    import numpy as np
+    from shortforge.photo import RefGrade, match_grade
+    rng = np.random.default_rng(0)
+    warm = np.clip(rng.normal([170, 120, 80], 30, (64, 64, 3)), 0, 255).astype(np.uint8)
+    ref = RefGrade.from_frames([warm])
+    # a cool photo with a flat, near-white sky over the top half
+    img = np.zeros((64, 64, 3), np.float32)
+    img[:32] = 0.97
+    img[32:] = np.clip(rng.normal([0.3, 0.4, 0.55], 0.08, (32, 64, 3)), 0, 1)
+    out = match_grade(img, ref)
+    assert out[32:, :, 0].mean() - out[32:, :, 2].mean() > img[32:, :, 0].mean() - img[32:, :, 2].mean()
+    assert out[:32].mean() > 0.8          # the white sky stays bright
+    assert out[:32].std() < 0.02          # and flat (no posterised bands)

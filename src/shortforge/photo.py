@@ -37,6 +37,12 @@ class Look:
         return cls()
 
     @classmethod
+    def ref_finish(cls) -> "Look":
+        """Light finish after match_grade: pale teal skies, richer golds, no extra fade."""
+        return cls(black=0.02, white=0.97, shadow_tint=(0, 0.004, 0.008), highlight_tint=(0.015, 0.008, -0.012),
+                   saturation=1.0, warm_sat=1.2, sky_sat=0.5, sky_hue_shift=-16.0, contrast=1.02)
+
+    @classmethod
     def neutral(cls) -> "Look":
         return cls(black=0.0, white=1.0, shadow_tint=(0, 0, 0), highlight_tint=(0, 0, 0),
                    saturation=1.0, warm_sat=1.0, sky_sat=1.0, sky_hue_shift=0.0, contrast=1.0)
@@ -119,3 +125,88 @@ def enhance_file(src: Path, dst: Path, look: Look | None = None, quality: int = 
     dst.parent.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(dst), cv2.cvtColor(out, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, quality])
     return dst
+
+
+@dataclass
+class RefGrade:
+    """A reference edit's colour, measured from its frames, so a set of photos can be graded to match it.
+
+    L_q: lightness quantiles (0..100 percent, 101 values) — the tone curve to match.
+    ab: mean a/b in shadow / mid / highlight bands — the split tone.
+    chroma: mean chroma — overall saturation."""
+    L_q: list
+    ab: list
+    chroma: float
+
+    @classmethod
+    def from_frames(cls, frames: list[np.ndarray]) -> "RefGrade":
+        """frames: RGB uint8."""
+        L, A, B = _lab_stack(frames)
+        q = np.percentile(L, np.arange(101)).tolist()
+        ab = [[float((w * A).sum() / w.sum()), float((w * B).sum() / w.sum())] for w in _soft_bands(L)]
+        return cls(q, ab, float(np.hypot(A, B).mean()))
+
+
+def _lab_stack(frames: list[np.ndarray]):
+    import cv2
+    labs = [cv2.cvtColor(f.astype(np.float32) / 255.0 if f.dtype == np.uint8 else f, cv2.COLOR_RGB2LAB).reshape(-1, 3)
+            for f in frames]
+    lab = np.concatenate(labs)
+    return lab[:, 0], lab[:, 1], lab[:, 2]
+
+
+def _soft_bands(L: np.ndarray):
+    """Shadow / mid / highlight weights (sum to 1) centred on L = 17, 50, 83."""
+    w = [np.exp(-((L - c) / 20.0) ** 2) for c in (17.0, 50.0, 83.0)]
+    tot = w[0] + w[1] + w[2] + 1e-6
+    return [x / tot for x in w]
+
+
+def match_grade(x: np.ndarray, ref: RefGrade, strength: float = 0.85, tone: float = 0.6) -> np.ndarray:
+    """Grade float RGB (0..1) towards a reference: tone curve by quantile mapping, then each tonal band's
+    colour cast and the overall chroma. strength blends with the input."""
+    import cv2
+    lab = cv2.cvtColor(np.clip(x, 0, 1).astype(np.float32), cv2.COLOR_RGB2LAB)
+    L, A, B = lab[..., 0], lab[..., 1], lab[..., 2]
+    src_q = np.percentile(L, np.arange(101))
+    # tied quantiles (a blown sky, a black night) map to the mean of the reference values they span,
+    # so a flat white sky stays bright instead of landing on the first tied quantile
+    xs, inv = np.unique(np.round(src_q, 2), return_inverse=True)
+    ys = np.array([np.mean(np.asarray(ref.L_q)[inv == i]) for i in range(len(xs))])
+    g = np.linspace(0.0, 100.0, 201)
+    f = np.interp(g, xs, ys) if len(xs) > 1 else g.copy()
+    # limit the curve's slope: stretching a narrow range (a hazy white sky) posterises into bands
+    d = np.clip(np.diff(f), 0.4 * 0.5, 1.6 * 0.5)
+    f2 = np.concatenate([[0.0], np.cumsum(d)])
+    f2 = np.clip(f2 + float(np.mean(f - f2)), 0.0, 100.0)
+    L2 = np.interp(L, g, f2)
+    # night / very dark photos keep their mood: don't stretch them to the reference's daylight curve
+    dark = float(np.clip((src_q[50] - 12.0) / 25.0, 0.0, 1.0))
+    tone = tone * dark
+    strength = strength * (0.3 + 0.7 * dark)
+    c = np.hypot(A, B).mean()
+    k = float(np.clip(ref.chroma / max(c, 1e-3), 0.7, 1.4))
+    A2, B2 = A * k, B * k
+    # split tone: soft tonal weights so the shift varies smoothly with lightness (no banding)
+    W = _soft_bands(L2)
+    dA = np.zeros_like(A)
+    dB = np.zeros_like(B)
+    for w, (ra, rb) in zip(W, ref.ab):
+        sw = w.sum()
+        if sw > 1:
+            dA += w * (ra - float((w * A2).sum() / sw))
+            dB += w * (rb - float((w * B2).sum() / sw))
+    dA, dB = (A2 - A) + dA, (B2 - B) + dB
+    out = np.dstack([L + tone * (L2 - L), A + strength * dA, B + strength * dB]).astype(np.float32)
+    return np.clip(cv2.cvtColor(out, cv2.COLOR_LAB2RGB), 0, 1)
+
+
+def enhance_to_ref(rgb: np.ndarray, ref: RefGrade, strength: float = 0.85,
+                   look: Look | None = None) -> np.ndarray:
+    """Fix, match the reference's tone and colour, then an optional finishing look (e.g. calmer skies)."""
+    x = fix(rgb, clarity=0.25)
+    x = match_grade(x, ref, strength)
+    if look is not None:
+        x = apply_look(x, look)
+    x = sharpen(x, radius=max(1.0, rgb.shape[1] / 2600))
+    return (x * 255 + 0.5).astype(np.uint8)

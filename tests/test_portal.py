@@ -9,3 +9,22 @@ def test_window_shrinks_and_vanishes():
     assert window_scale(0.5, st) < window_scale(0.1, st)
     linger = math.log(st.first_scale / st.min_scale) / st.decay
     assert window_scale(linger + 0.01, st) < st.min_scale
+
+
+def test_still_reframe_places_focus_and_pulls_out(tmp_path):
+    import cv2
+    import numpy as np
+    from shortforge.portal import Shot, PortalStyle, _StillReader
+    img = np.zeros((400, 600, 3), np.uint8)
+    cv2.circle(img, (450, 200), 12, (255, 255, 255), -1)   # a bright dot at (0.75, 0.5)
+    p = tmp_path / "dot.jpg"
+    cv2.imwrite(str(p), img)
+    st = PortalStyle(width=90, height=160, fps=10)
+    r = _StillReader(Shot(p, 0, 1.0, focus_x=0.75, focus_y=0.5, push=-0.1, zoom=1.5,
+                          place=(0.5, 0.5)), 1.0, st)
+    first = r.next()
+    ys, xs = np.nonzero(first.max(axis=2) > 128)
+    assert abs(xs.mean() / 90 - 0.5) < 0.1 and abs(ys.mean() / 160 - 0.5) < 0.1
+    for _ in range(12):
+        last = r.next()
+    assert (last.max(axis=2) > 128).sum() < (first.max(axis=2) > 128).sum()   # pulled out: dot shrinks

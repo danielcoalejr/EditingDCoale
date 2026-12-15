@@ -28,7 +28,10 @@ class Shot:
     dur: float            # seconds on screen as the full-frame shot
     focus_x: float = 0.5  # where to centre the 9:16 crop in a landscape / wider source
     focus_y: float = 0.5
-    push: float = 0.08    # stills only: slow push-in over the time the shot is visible (0 = static)
+    push: float = 0.08    # stills only: slow push-in over the time the shot is visible (0 = static,
+                          # negative = pull-out)
+    zoom: float = 1.0     # stills only: reframe tighter than a plain fill (1.5 = crop to two thirds)
+    place: tuple[float, float] = (0.5, 0.5)   # where (focus_x, focus_y) lands in the frame (thirds etc.)
     window: Optional[tuple[float, float]] = None   # where the previous shot's window sits on THIS shot
                                                    # (put it over sky / background, never a face)
 
@@ -67,15 +70,18 @@ class _StillReader:
         img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
         W, H = st.width, st.height
         h, w = img.shape[:2]
-        z = 1.0 + max(0.0, shot.push)
-        k = max(W * z / w, H * z / h)                 # cover the frame with push headroom
+        z = 1.0 + abs(shot.push)
+        k = max(W * z / w, H * z / h) * max(1.0, shot.zoom)   # cover the frame with push headroom
         big = cv2.resize(img, (max(int(w * k), int(W * z)), max(int(h * k), int(H * z))),
                          interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
         bh, bw = big.shape[:2]
         cw, ch = int(W * z), int(H * z)
-        x0 = int((bw - cw) * shot.focus_x)
-        y0 = int((bh - ch) * shot.focus_y)
+        # put the focus point at `place` in the frame (the push stays centred on the crop)
+        x0 = int(round(shot.focus_x * bw - cw * (0.5 + (shot.place[0] - 0.5) / z)))
+        y0 = int(round(shot.focus_y * bh - ch * (0.5 + (shot.place[1] - 0.5) / z)))
+        x0, y0 = min(max(0, x0), bw - cw), min(max(0, y0), bh - ch)
         self.base = big[y0:y0 + ch, x0:x0 + cw]
+        self.pull = shot.push < 0
         self.W, self.H, self.z = W, H, z
         self.frames = max(1, int(round(dur * st.fps)))
         self.i = 0
@@ -85,6 +91,8 @@ class _StillReader:
         u = min(1.0, self.i / self.frames)
         u = 1 - (1 - u) ** 2                          # ease-out: moves first, settles
         s = self.z - (self.z - 1.0) * u               # crop scale relative to the output
+        if self.pull:
+            s = 1.0 + (self.z - 1.0) * u
         cw, ch = int(self.W * s), int(self.H * s)
         bh, bw = self.base.shape[:2]
         x0, y0 = (bw - cw) // 2, (bh - ch) // 2

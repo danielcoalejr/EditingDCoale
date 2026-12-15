@@ -27,6 +27,8 @@ class Shot:
     start: float          # source seconds
     dur: float            # seconds on screen as the full-frame shot
     focus_x: float = 0.5  # where to centre the 9:16 crop in a landscape / wider source
+    focus_y: float = 0.5
+    push: float = 0.08    # stills only: slow push-in over the time the shot is visible (0 = static)
 
 
 @dataclass
@@ -45,6 +47,53 @@ class PortalStyle:
 
 def window_scale(age: float, st: PortalStyle) -> float:
     return st.first_scale * math.exp(-st.decay * max(0.0, age))
+
+
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"}
+
+
+class _StillReader:
+    """A photo as a shot: cropped to fill 9:16 around (focus_x, focus_y), with a slow eased push-in so
+    the still reads as footage. EXIF orientation is applied by OpenCV on load."""
+
+    def __init__(self, shot: Shot, dur: float, st: PortalStyle):
+        import cv2
+        img = cv2.imread(str(shot.path), cv2.IMREAD_COLOR)
+        if img is None:
+            raise ValueError(f"cannot read image {shot.path}")
+        img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+        W, H = st.width, st.height
+        h, w = img.shape[:2]
+        z = 1.0 + max(0.0, shot.push)
+        k = max(W * z / w, H * z / h)                 # cover the frame with push headroom
+        big = cv2.resize(img, (max(int(w * k), int(W * z)), max(int(h * k), int(H * z))),
+                         interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
+        bh, bw = big.shape[:2]
+        cw, ch = int(W * z), int(H * z)
+        x0 = int((bw - cw) * shot.focus_x)
+        y0 = int((bh - ch) * shot.focus_y)
+        self.base = big[y0:y0 + ch, x0:x0 + cw]
+        self.W, self.H, self.z = W, H, z
+        self.frames = max(1, int(round(dur * st.fps)))
+        self.i = 0
+
+    def next(self) -> np.ndarray:
+        import cv2
+        u = min(1.0, self.i / self.frames)
+        u = 1 - (1 - u) ** 2                          # ease-out: moves first, settles
+        s = self.z - (self.z - 1.0) * u               # crop scale relative to the output
+        cw, ch = int(self.W * s), int(self.H * s)
+        bh, bw = self.base.shape[:2]
+        x0, y0 = (bw - cw) // 2, (bh - ch) // 2
+        self.i += 1
+        return cv2.resize(self.base[y0:y0 + ch, x0:x0 + cw], (self.W, self.H), interpolation=cv2.INTER_AREA)
+
+    def close(self) -> None:
+        pass
+
+
+def _reader(shot: Shot, dur: float, st: PortalStyle):
+    return (_StillReader if Path(shot.path).suffix.lower() in IMAGE_EXT else _Reader)(shot, dur, st)
 
 
 class _Reader:
@@ -102,7 +151,7 @@ def render_portal(shots: list[Shot], out: Path, st: Optional[PortalStyle] = None
     total = float(cuts[-1])
     # how long each shot stays visible: its own time plus the time its window takes to vanish
     linger = math.log(st.first_scale / st.min_scale) / st.decay
-    readers: dict[int, _Reader] = {}
+    readers: dict = {}
     enc = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
            "-s", f"{st.width}x{st.height}", "-r", str(st.fps), "-i", "-"]
     if audio:
@@ -124,7 +173,7 @@ def render_portal(shots: list[Shot], out: Path, st: Optional[PortalStyle] = None
                     if j == k or window_scale(t - cuts[j + 1], st) >= st.min_scale]
             for j in live:
                 if j not in readers:
-                    readers[j] = _Reader(shots[j], shots[j].dur + linger + 0.5, st)
+                    readers[j] = _reader(shots[j], shots[j].dur + linger + 0.5, st)
             frames = {j: readers[j].next() for j in live}
             for j in [j for j in readers if j not in live]:
                 readers.pop(j).close()

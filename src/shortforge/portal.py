@@ -29,6 +29,8 @@ class Shot:
     focus_x: float = 0.5  # where to centre the 9:16 crop in a landscape / wider source
     focus_y: float = 0.5
     push: float = 0.08    # stills only: slow push-in over the time the shot is visible (0 = static)
+    window: Optional[tuple[float, float]] = None   # where the previous shot's window sits on THIS shot
+                                                   # (put it over sky / background, never a face)
 
 
 @dataclass
@@ -131,21 +133,24 @@ class _Reader:
         self.p.wait()
 
 
-def _paste(dst: np.ndarray, src: np.ndarray, s: float, age: float, st: PortalStyle) -> None:
+def _paste(dst: np.ndarray, src: np.ndarray, s: float, age: float, st: PortalStyle,
+           centre: Optional[tuple[float, float]] = None) -> None:
     import cv2
     H, W = dst.shape[:2]
     w, h = max(2, int(W * s)), max(2, int(H * s))
     small = cv2.resize(src, (w, h), interpolation=cv2.INTER_AREA)
     k = 1.0 - s / st.first_scale                      # 0 fresh -> 1 tiny
-    cx = (st.centre[0] + st.drift[0] * k) * W
-    cy = (st.centre[1] + st.drift[1] * k) * H
+    c = centre or st.centre
+    dy = st.drift[1] if c[1] >= 0.45 else -0.5 * st.drift[1]   # high windows drift up, not into faces
+    cx = (c[0] + st.drift[0] * k) * W
+    cy = (c[1] + dy * k) * H
     x0, y0 = int(round(cx - w / 2)), int(round(cy - h / 2))
     x0, y0 = min(max(0, x0), W - w), min(max(0, y0), H - h)
     dst[y0:y0 + h, x0:x0 + w] = small
 
 
 def render_portal(shots: list[Shot], out: Path, st: Optional[PortalStyle] = None,
-                  audio: Optional[Path] = None, audio_start: float = 0.0, crf: int = 14) -> Path:
+                  audio: Optional[Path] = None, audio_start: float = 0.0, crf: int = 18) -> Path:
     st = st or PortalStyle()
     cuts = np.cumsum([0.0] + [s.dur for s in shots])
     total = float(cuts[-1])
@@ -157,7 +162,7 @@ def render_portal(shots: list[Shot], out: Path, st: Optional[PortalStyle] = None
     if audio:
         enc += ["-ss", f"{audio_start:.3f}", "-i", str(audio)]
     vf = ",".join(x for x in [st.grade, "format=yuv420p"] if x)
-    enc += ["-vf", vf, "-c:v", "libx264", "-preset", "slow", "-crf", str(crf),
+    enc += ["-vf", vf, "-c:v", "libx264", "-preset", "slow", "-crf", str(crf), "-maxrate", "40M", "-bufsize", "80M",
             "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
             "-movflags", "+faststart"]
     enc += (["-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", "192k", "-shortest"] if audio else [])
@@ -182,7 +187,7 @@ def render_portal(shots: list[Shot], out: Path, st: Optional[PortalStyle] = None
                 nxt = frames[b].copy()
                 # window b-1 opened at the cut into b
                 age = t - cuts[b]
-                _paste(nxt, img, window_scale(age, st), age, st)
+                _paste(nxt, img, window_scale(age, st), age, st, shots[b].window)
                 img = nxt
             pe.stdin.write(img.tobytes())
     finally:

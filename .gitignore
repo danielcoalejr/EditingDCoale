@@ -6,4 +6,5 @@ data/*
 !data/.gitkeep
 .env
 assets/models/*.task
+assets/models/*.onnx
 assets/sfx/

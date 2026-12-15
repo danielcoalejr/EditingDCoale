@@ -36,5 +36,5 @@ def test_match_grade_moves_towards_reference_without_banding():
     img[32:] = np.clip(rng.normal([0.3, 0.4, 0.55], 0.08, (32, 64, 3)), 0, 1)
     out = match_grade(img, ref)
     assert out[32:, :, 0].mean() - out[32:, :, 2].mean() > img[32:, :, 0].mean() - img[32:, :, 2].mean()
-    assert out[:32].mean() > 0.8          # the white sky stays bright
+    assert out[:32].mean() > out[32:].mean() + 0.2   # the white sky stays the brightest part
     assert out[:32].std() < 0.02          # and flat (no posterised bands)

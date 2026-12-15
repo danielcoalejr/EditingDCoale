@@ -37,4 +37,4 @@ def test_match_grade_moves_towards_reference_without_banding():
     out = match_grade(img, ref)
     assert out[32:, :, 0].mean() - out[32:, :, 2].mean() > img[32:, :, 0].mean() - img[32:, :, 2].mean()
     assert out[:32].mean() > out[32:].mean() + 0.2   # the white sky stays the brightest part
-    assert out[:32].std() < 0.02          # and flat (no posterised bands)
+    assert out[:32].std(axis=(0, 1)).max() < 0.02          # and flat (no posterised bands)

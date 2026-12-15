@@ -32,6 +32,10 @@ class Shot:
                           # negative = pull-out)
     zoom: float = 1.0     # stills only: reframe tighter than a plain fill (1.5 = crop to two thirds)
     place: tuple[float, float] = (0.5, 0.5)   # where (focus_x, focus_y) lands in the frame (thirds etc.)
+    pan: tuple[float, float] = (0.0, 0.0)     # stills only: camera travel over the shot (fraction of frame)
+    drift: Optional[tuple[float, float]] = None   # how this shot's window travels as it recedes
+    window_size: float = 1.0      # scales the window that opens on this shot (smaller keeps a face clear)
+                                                  # (default: PortalStyle.drift)
     window: Optional[tuple[float, float]] = None   # where the previous shot's window sits on THIS shot
                                                    # (put it over sky / background, never a face)
 
@@ -59,8 +63,9 @@ IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"}
 
 
 class _StillReader:
-    """A photo as a shot: cropped to fill 9:16 around (focus_x, focus_y), with a slow eased push-in so
-    the still reads as footage. EXIF orientation is applied by OpenCV on load."""
+    """A photo as a shot: cropped to fill 9:16 around (focus_x, focus_y) placed at `place`, with a
+    camera move (push in or out, plus a pan) eased over the shot's life so the still reads as footage.
+    EXIF orientation is applied by OpenCV on load."""
 
     def __init__(self, shot: Shot, dur: float, st: PortalStyle):
         import cv2
@@ -71,36 +76,55 @@ class _StillReader:
         W, H = st.width, st.height
         h, w = img.shape[:2]
         z = 1.0 + abs(shot.push)
-        k = max(W * z / w, H * z / h) * max(1.0, shot.zoom)   # cover the frame with push headroom
-        big = cv2.resize(img, (max(int(w * k), int(W * z)), max(int(h * k), int(H * z))),
-                         interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
-        bh, bw = big.shape[:2]
-        cw, ch = int(W * z), int(H * z)
-        # put the focus point at `place` in the frame (the push stays centred on the crop)
-        x0 = int(round(shot.focus_x * bw - cw * (0.5 + (shot.place[0] - 0.5) / z)))
-        y0 = int(round(shot.focus_y * bh - ch * (0.5 + (shot.place[1] - 0.5) / z)))
-        x0, y0 = min(max(0, x0), bw - cw), min(max(0, y0), bh - ch)
-        self.base = big[y0:y0 + ch, x0:x0 + cw]
+        px, py = shot.pan
+        # the largest view (scale z) plus the pan travel must fit inside the photo
+        k = max((W * z + abs(px) * W) / w, (H * z + abs(py) * H) / h) * max(1.0, shot.zoom)
+        self.big = cv2.resize(img, (max(2, int(w * k)), max(2, int(h * k))),
+                              interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
+        bh, bw = self.big.shape[:2]
+        # centre of the view so the focus lands at `place` (at the mid-point of the move)
+        zm = 0.5 * (1.0 + z)
+        self.cx = shot.focus_x * bw - (shot.place[0] - 0.5) * W * zm
+        self.cy = shot.focus_y * bh - (shot.place[1] - 0.5) * H * zm
+        self.W, self.H, self.z, self.pan = W, H, z, (px * W, py * H)
         self.pull = shot.push < 0
-        self.W, self.H, self.z = W, H, z
         self.frames = max(1, int(round(dur * st.fps)))
         self.i = 0
 
     def next(self) -> np.ndarray:
         import cv2
         u = min(1.0, self.i / self.frames)
-        u = 1 - (1 - u) ** 2                          # ease-out: moves first, settles
-        s = self.z - (self.z - 1.0) * u               # crop scale relative to the output
-        if self.pull:
-            s = 1.0 + (self.z - 1.0) * u
-        cw, ch = int(self.W * s), int(self.H * s)
-        bh, bw = self.base.shape[:2]
-        x0, y0 = (bw - cw) // 2, (bh - ch) // 2
+        e = 1 - (1 - u) ** 1.7                        # eased: moves first, keeps drifting, settles
+        s = (1.0 + (self.z - 1.0) * e) if self.pull else (self.z - (self.z - 1.0) * e)
+        cw, ch = self.W * s, self.H * s
+        bh, bw = self.big.shape[:2]
+        cx = self.cx + (e - 0.5) * self.pan[0]
+        cy = self.cy + (e - 0.5) * self.pan[1]
+        x0 = int(round(min(max(0.0, cx - cw / 2), bw - cw)))
+        y0 = int(round(min(max(0.0, cy - ch / 2), bh - ch)))
         self.i += 1
-        return cv2.resize(self.base[y0:y0 + ch, x0:x0 + cw], (self.W, self.H), interpolation=cv2.INTER_AREA)
+        crop = self.big[y0:y0 + int(round(ch)), x0:x0 + int(round(cw))]
+        return cv2.resize(crop, (self.W, self.H), interpolation=cv2.INTER_AREA)
 
     def close(self) -> None:
         pass
+
+
+def flow_moves(n: int, start_deg: float = 20.0, turn_deg: float = 67.0, pan: float = 0.07,
+               push: float = 0.09) -> list[dict]:
+    """A varied but continuous set of camera moves for n shots: the pan direction turns a little
+    each cut (never the same move twice in a row), push alternates in/out with an occasional pure
+    drift, and each window recedes along the direction the next shot is moving, so motion hands
+    off from one shot to the next instead of restarting."""
+    out = []
+    for i in range(n):
+        a = math.radians(start_deg + i * turn_deg)
+        dx, dy = math.cos(a), math.sin(a) * 0.8
+        kind = i % 3
+        p = push if kind == 0 else (-push if kind == 1 else 0.035)
+        out.append({"pan": (round(pan * dx, 4), round(pan * dy, 4)), "push": p,
+                    "drift": (round(-0.10 * dx, 4), round(-0.12 * dy, 4))})
+    return out
 
 
 def _reader(shot: Shot, dur: float, st: PortalStyle):
@@ -143,15 +167,20 @@ class _Reader:
 
 
 def _paste(dst: np.ndarray, src: np.ndarray, s: float, age: float, st: PortalStyle,
-           centre: Optional[tuple[float, float]] = None) -> None:
+           centre: Optional[tuple[float, float]] = None,
+           drift: Optional[tuple[float, float]] = None) -> None:
     import cv2
     H, W = dst.shape[:2]
     w, h = max(2, int(W * s)), max(2, int(H * s))
     small = cv2.resize(src, (w, h), interpolation=cv2.INTER_AREA)
     k = 1.0 - s / st.first_scale                      # 0 fresh -> 1 tiny
     c = centre or st.centre
-    dy = st.drift[1] if c[1] >= 0.45 else -0.5 * st.drift[1]   # high windows drift up, not into faces
-    cx = (c[0] + st.drift[0] * k) * W
+    if drift is not None:
+        dx, dy = drift
+    else:
+        dx = st.drift[0]
+        dy = st.drift[1] if c[1] >= 0.45 else -0.5 * st.drift[1]   # high windows drift up, not into faces
+    cx = (c[0] + dx * k) * W
     cy = (c[1] + dy * k) * H
     x0, y0 = int(round(cx - w / 2)), int(round(cy - h / 2))
     x0, y0 = min(max(0, x0), W - w), min(max(0, y0), H - h)
@@ -202,7 +231,7 @@ def render_portal(shots: list[Shot], out: Path, st: Optional[PortalStyle] = None
                 nxt = frames[b].copy()
                 # window b-1 opened at the cut into b
                 age = t - cuts[b]
-                _paste(nxt, img, window_scale(age, st), age, st, shots[b].window)
+                _paste(nxt, img, window_scale(age, st) * shots[b].window_size, age, st, shots[b].window, shots[b].drift)
                 img = nxt
             prev, prev_k = img.tobytes(), k
             pe.stdin.write(prev)

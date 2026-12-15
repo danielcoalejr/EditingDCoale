@@ -28,3 +28,11 @@ def test_still_reframe_places_focus_and_pulls_out(tmp_path):
     for _ in range(12):
         last = r.next()
     assert (last.max(axis=2) > 128).sum() < (first.max(axis=2) > 128).sum()   # pulled out: dot shrinks
+
+
+def test_flow_moves_vary_every_cut():
+    from shortforge.portal import flow_moves
+    m = flow_moves(27)
+    assert len(m) == 27
+    for a, b in zip(m, m[1:]):
+        assert a["pan"] != b["pan"] and a["push"] != b["push"]

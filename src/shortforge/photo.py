@@ -201,12 +201,39 @@ def match_grade(x: np.ndarray, ref: RefGrade, strength: float = 0.85, tone: floa
     return np.clip(cv2.cvtColor(out, cv2.COLOR_LAB2RGB), 0, 1)
 
 
+def vintage(x: np.ndarray, vignette: float = 0.32, halation: float = 0.22, fade: float = 0.05,
+            warmth: float = 0.03, soften: float = 0.25) -> np.ndarray:
+    """Rustic vintage finish on float RGB: warm halation glow around highlights, brown-lifted blacks,
+    a slightly soft lens and a vignette. Grain is added on the video encode."""
+    import cv2
+    H, W = x.shape[:2]
+    r = max(2.0, W / 120)
+    # halation: blurred highlights bleed back warm (red/orange) like film
+    L = _lum(x)
+    hi = np.clip((L - 0.7) / 0.3, 0, 1)[..., None] * x
+    glow = cv2.GaussianBlur(hi, (0, 0), r * 2)
+    x = x + halation * glow * np.array([1.0, 0.55, 0.25], np.float32)
+    # soft vintage lens
+    x = x * (1 - soften) + cv2.GaussianBlur(x, (0, 0), max(0.8, W / 2400)) * soften
+    # brown lifted blacks and a warm cast
+    x = fade * np.array([1.0, 0.82, 0.62], np.float32) + (1 - fade) * x
+    x = x + warmth * np.array([1.0, 0.35, -0.6], np.float32) * (1 - np.abs(L[..., None] - 0.5) * 2)
+    # vignette
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    d = ((xx / W - 0.5) ** 2 + (yy / H - 0.5) ** 2) / 0.5
+    x = x * (1 - vignette * np.clip(d, 0, 1) ** 1.3)[..., None]
+    return np.clip(x, 0, 1)
+
+
 def enhance_to_ref(rgb: np.ndarray, ref: RefGrade, strength: float = 0.85,
-                   look: Look | None = None) -> np.ndarray:
+                   look: Look | None = None, rustic: bool = False) -> np.ndarray:
     """Fix, match the reference's tone and colour, then an optional finishing look (e.g. calmer skies)."""
     x = fix(rgb, clarity=0.25)
     x = match_grade(x, ref, strength)
     if look is not None:
         x = apply_look(x, look)
-    x = sharpen(x, radius=max(1.0, rgb.shape[1] / 2600))
+    if rustic:
+        x = vintage(sharpen(x, amount=0.2, radius=max(1.0, rgb.shape[1] / 2600)))
+    else:
+        x = sharpen(x, radius=max(1.0, rgb.shape[1] / 2600))
     return (x * 255 + 0.5).astype(np.uint8)

@@ -43,6 +43,12 @@ class Look:
                    saturation=1.0, warm_sat=1.2, sky_sat=0.5, sky_hue_shift=-16.0, contrast=1.02)
 
     @classmethod
+    def golden_finish(cls) -> "Look":
+        """Gentle finish for golden-hour sets: keeps the natural pink/orange glow and skin tones."""
+        return cls(black=0.025, white=0.975, shadow_tint=(0.0, 0.004, 0.014), highlight_tint=(0.03, 0.012, -0.012),
+                   saturation=0.98, warm_sat=1.0, sky_sat=0.7, sky_hue_shift=-8.0, contrast=1.03)
+
+    @classmethod
     def neutral(cls) -> "Look":
         return cls(black=0.0, white=1.0, shadow_tint=(0, 0, 0), highlight_tint=(0, 0, 0),
                    saturation=1.0, warm_sat=1.0, sky_sat=1.0, sky_hue_shift=0.0, contrast=1.0)
@@ -223,6 +229,17 @@ def vintage(x: np.ndarray, vignette: float = 0.32, halation: float = 0.22, fade:
     d = ((xx / W - 0.5) ** 2 + (yy / H - 0.5) ** 2) / 0.5
     x = x * (1 - vignette * np.clip(d, 0, 1) ** 1.3)[..., None]
     return np.clip(x, 0, 1)
+
+
+def enhance_golden(rgb: np.ndarray, ref: RefGrade) -> np.ndarray:
+    """A lighter take on the reference: a third of its grade, a golden finish and a soft vintage
+    film feel, so sunset light and skin stay natural."""
+    x = fix(rgb, clarity=0.2)
+    x = match_grade(x, ref, strength=0.35, tone=0.3)
+    x = apply_look(x, Look.golden_finish())
+    x = vintage(sharpen(x, amount=0.2, radius=max(1.0, rgb.shape[1] / 2600)),
+                vignette=0.28, halation=0.25, fade=0.04, warmth=0.015, soften=0.15)
+    return (x * 255 + 0.5).astype(np.uint8)
 
 
 def enhance_to_ref(rgb: np.ndarray, ref: RefGrade, strength: float = 0.85,

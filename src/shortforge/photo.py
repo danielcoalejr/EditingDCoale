@@ -254,3 +254,24 @@ def enhance_to_ref(rgb: np.ndarray, ref: RefGrade, strength: float = 0.85,
     else:
         x = sharpen(x, radius=max(1.0, rgb.shape[1] / 2600))
     return (x * 255 + 0.5).astype(np.uint8)
+
+
+def clarity(bgr: np.ndarray, long_side: int = 2000) -> np.ndarray:
+    """Crisp up a soft photo (hair, eyes, rock) without banding smooth sky.
+
+    Downsizes to ``long_side`` (still above the 1080px output), sharpens at two
+    radii only where there is texture, and dithers the flat areas so a later
+    grade can't posterise them.
+    """
+    import cv2
+
+    h, w = bgr.shape[:2]
+    k = min(1.0, long_side / max(h, w))
+    x = cv2.resize(bgr, (int(w * k), int(h * k)), interpolation=cv2.INTER_AREA) if k < 1 else bgr
+    f = x.astype(np.float32)
+    g = cv2.cvtColor(x, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    sd = np.sqrt(np.maximum(cv2.GaussianBlur(g * g, (0, 0), 6) - cv2.GaussianBlur(g, (0, 0), 6) ** 2, 0))
+    m = np.clip((sd - 2) / 6, 0, 1)[..., None]
+    d = 0.8 * (f - cv2.GaussianBlur(f, (0, 0), 1.3)) + 0.25 * (f - cv2.GaussianBlur(f, (0, 0), 5))
+    n = np.random.default_rng(0).normal(0, 0.8, f.shape).astype(np.float32)
+    return np.clip(f + m * d + (1 - m) * n + 0.5, 0, 255).astype(np.uint8)

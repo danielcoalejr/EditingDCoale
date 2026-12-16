@@ -38,3 +38,16 @@ def test_match_grade_moves_towards_reference_without_banding():
     assert out[32:, :, 0].mean() - out[32:, :, 2].mean() > img[32:, :, 0].mean() - img[32:, :, 2].mean()
     assert out[:32].mean() > out[32:].mean() + 0.2   # the white sky stays the brightest part
     assert out[:32].std(axis=(0, 1)).max() < 0.02          # and flat (no posterised bands)
+
+
+def test_clarity_sharpens_texture_not_sky():
+    import cv2
+    from shortforge.photo import clarity
+    rng = np.random.default_rng(1)
+    img = np.zeros((400, 400, 3), np.uint8)
+    img[:200] = np.linspace(150, 200, 400, dtype=np.uint8)[None, :, None]      # smooth sky gradient
+    img[200:] = cv2.GaussianBlur(rng.integers(0, 255, (200, 400, 3), dtype=np.uint8), (0, 0), 2)
+    out = clarity(img)
+    lap = lambda a: cv2.Laplacian(cv2.cvtColor(a, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()
+    assert lap(out[220:]) > lap(img[220:]) * 1.5            # texture got sharper
+    assert abs(out[:180].astype(int) - img[:180].astype(int)).max() <= 4   # sky barely touched

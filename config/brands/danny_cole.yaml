@@ -6,6 +6,7 @@ description: Fitness and lifestyle. Clean, confident, coach-like; readable capti
 topics: [workout, gym, protein, form, routine, discipline, morning, meal prep, fat loss, muscle, mindset, recovery, sleep, steps]
 default_platforms: [tiktok, youtube_shorts, instagram_reels]
 reframe: center_crop
+# Photo/shot selection rule (owner's request): never use shirtless photos or clips of Danny.
 
 pacing:
   target_duration: 30

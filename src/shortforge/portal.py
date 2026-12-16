@@ -79,7 +79,7 @@ class _StillReader:
         px, py = shot.pan
         # the largest view (scale z) plus the pan travel must fit inside the photo
         k = max((W * z + abs(px) * W) / w, (H * z + abs(py) * H) / h) * max(1.0, shot.zoom)
-        self.big = cv2.resize(img, (max(2, int(w * k)), max(2, int(h * k))),
+        self.big = cv2.resize(img, (max(2, math.ceil(w * k) + 1), max(2, math.ceil(h * k) + 1)),
                               interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
         bh, bw = self.big.shape[:2]
         # centre of the view so the focus lands at `place` (at the mid-point of the move)
@@ -100,8 +100,9 @@ class _StillReader:
         bh, bw = self.big.shape[:2]
         cx = self.cx + (e - 0.5) * self.pan[0]
         cy = self.cy + (e - 0.5) * self.pan[1]
-        x0 = int(round(min(max(0.0, cx - cw / 2), bw - cw)))
-        y0 = int(round(min(max(0.0, cy - ch / 2), bh - ch)))
+        cw, ch = min(cw, bw), min(ch, bh)           # never ask for more than the photo has
+        x0 = int(max(0.0, min(cx - cw / 2, bw - cw)))
+        y0 = int(max(0.0, min(cy - ch / 2, bh - ch)))
         self.i += 1
         crop = self.big[y0:y0 + int(round(ch)), x0:x0 + int(round(cw))]
         return cv2.resize(crop, (self.W, self.H), interpolation=cv2.INTER_AREA)

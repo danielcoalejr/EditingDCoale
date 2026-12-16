@@ -36,3 +36,19 @@ def test_flow_moves_vary_every_cut():
     assert len(m) == 27
     for a, b in zip(m, m[1:]):
         assert a["pan"] != b["pan"] and a["push"] != b["push"]
+
+
+def test_still_reader_never_streaks_at_small_sizes(tmp_path):
+    import cv2
+    import numpy as np
+    from shortforge.portal import Shot, PortalStyle, _StillReader
+    for w, h in ((3000, 4000), (4032, 3024), (1000, 1333)):
+        img = np.repeat(np.linspace(0, 255, h, dtype=np.float32)[:, None, None], w, 1).repeat(3, 2).astype(np.uint8)
+        p = tmp_path / f"{w}x{h}.jpg"
+        cv2.imwrite(str(p), img)
+        for face_y in (0.2, 0.5, 0.9):
+            r = _StillReader(Shot(p, 0, 1, focus_y=face_y, push=0.07, place=(0.5, 0.62)), 1.0,
+                             PortalStyle(width=216, height=384, fps=10))
+            f = r.next()
+            assert f.shape == (384, 216, 3)
+            assert float(f[-1].mean()) - float(f[0].mean()) > 40   # a gradient, not one row stretched

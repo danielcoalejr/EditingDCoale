@@ -137,3 +137,30 @@ def test_chained_windows_leave_at_the_same_moment(tmp_path):
     assert red(at(2.5)) > 0 and green(at(2.5)) > 0       # nested, both on screen
     assert red(at(2.7)) > 0 and green(at(2.7)) > 0       # inner still there right before the end
     assert red(at(2.9)) == 0 and green(at(2.9)) == 0     # ...and both gone together
+
+
+def test_ride_inner_window_keeps_its_size_inside_the_outer():
+    import cv2
+    import numpy as np
+    from shortforge.portal import Shot, PortalStyle, render_portal
+    cols = [(220, 30, 30), (30, 220, 30), (30, 30, 220)]
+    paths = []
+    import tempfile, pathlib
+    d = pathlib.Path(tempfile.mkdtemp())
+    for i, c in enumerate(cols):
+        p = d / f"{i}.png"
+        cv2.imwrite(str(p), np.full((640, 360, 3), c[::-1], np.uint8)); paths.append(p)
+    st = PortalStyle(width=360, height=640, fps=20, first_scale=0.5, decay=1.0, depth=6, grade="")
+    shots = [Shot(p, 0, 1.0, window=(0.5, 0.5)) for p in paths]
+    out = render_portal(shots, d / "o.mp4", st, nested=True, ride=True, fade=False, vanish=0.002)
+    cap = cv2.VideoCapture(str(out)); fr = []
+    while True:
+        ok, f = cap.read()
+        if not ok: break
+        fr.append(cv2.cvtColor(f, cv2.COLOR_BGR2RGB).astype(int))
+    red = lambda f: ((f[..., 0] > 150) & (f[..., 1] < 100) & (f[..., 2] < 100)).sum()
+    green = lambda f: ((f[..., 1] > 150) & (f[..., 0] < 100)).sum()
+    a, b = fr[int(2.2 * 20)], fr[int(2.8 * 20)]
+    # inner (red) shrinks only with its container (green): their area ratio stays the same
+    ra, rb = red(a) / max(1, green(a) + red(a)), red(b) / max(1, green(b) + red(b))
+    assert red(b) > 0 and abs(ra - rb) < 0.05

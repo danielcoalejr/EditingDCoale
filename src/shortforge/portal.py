@@ -200,10 +200,12 @@ def _paste(dst: np.ndarray, src: np.ndarray, s: float, age: float, st: PortalSty
 def render_portal(shots: list[Shot], out: Path, st: Optional[PortalStyle] = None,
                   audio: Optional[Path] = None, audio_start: float = 0.0, crf: int = 18,
                   match: float = 0.0, nested: bool = False, vanish: float = 0.012,
-                  fade: bool = True, chain_life: float = 0.0, chain_min: float = 0.6) -> Path:
+                  fade: bool = True, ride: bool = False, chain_life: float = 0.0, chain_min: float = 0.6) -> Path:
     """`nested`: a window inside a window is kept for as long as it is visible on screen (its size
     times the size of every window around it) and fades out below `vanish`, so a photo and the
     photos nested in it shrink away together instead of the inner one popping out first.
+    `ride` (with nested): once a newer window wraps a window, the inner one stops shrinking on its
+    own and only shrinks with its container, so every window recedes at the same steady rate.
     `match` > 0 shifts each receding window's colours toward the shot that replaced it (up to
     that fraction, eased in over 0.4 s), so the tunnel of old photos blends with the new one."""
     st = st or PortalStyle()
@@ -274,9 +276,15 @@ def render_portal(shots: list[Shot], out: Path, st: Optional[PortalStyle] = None
             elif nested:
                 eff, live, fade = 1.0, [k], {}
                 for j in range(k - 1, max(-1, k - 1 - st.depth), -1):
-                    eff *= window_scale(t - cuts[j + 1], st) * shots[j + 1].window_size
+                    age = t - cuts[j + 1]
+                    if ride and j + 1 < k:          # wrapped by a newer window: stop shrinking, ride inside it
+                        age = cuts[j + 2] - cuts[j + 1]
+                    sc = window_scale(age, st) * shots[j + 1].window_size
+                    eff *= sc
                     if eff < vanish:
                         break
+                    if ride:
+                        scale_of[j + 1] = sc
                     live.insert(0, j)
                     if fade:
                         fade[j + 1] = min(1.0, (eff - vanish) / (1.5 * vanish))

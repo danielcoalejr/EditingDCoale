@@ -31,6 +31,8 @@ class Look:
     sky_sat: float = 0.62          # cyan / blue: calm the deep iPhone sky
     sky_hue_shift: float = -12.0   # degrees: blue sky leans teal
     contrast: float = 1.03
+    green_sat: float = 1.0         # greens (foliage)
+    green_hue_shift: float = 0.0   # degrees: negative pulls greens toward olive / yellow
 
     @classmethod
     def warm_film(cls) -> "Look":
@@ -47,6 +49,13 @@ class Look:
         """Gentle finish for golden-hour sets: keeps the natural pink/orange glow and skin tones."""
         return cls(black=0.025, white=0.975, shadow_tint=(0.0, 0.004, 0.014), highlight_tint=(0.03, 0.012, -0.012),
                    saturation=0.98, warm_sat=1.0, sky_sat=0.7, sky_hue_shift=-8.0, contrast=1.03)
+
+    @classmethod
+    def granola(cls) -> "Look":
+        """Vintage hiking film: faded warm blacks, cream highlights, olive greens, dusty teal skies."""
+        return cls(black=0.09, white=0.93, shadow_tint=(0.02, 0.01, -0.015), highlight_tint=(0.055, 0.035, -0.05),
+                   saturation=0.85, warm_sat=1.15, sky_sat=0.5, sky_hue_shift=-16.0, contrast=1.08,
+                   green_sat=0.72, green_hue_shift=-20.0)
 
     @classmethod
     def neutral(cls) -> "Look":
@@ -95,8 +104,10 @@ def apply_look(x: np.ndarray, look: Look) -> np.ndarray:
     h, s = hsv[..., 0], hsv[..., 1]
     warm = np.exp(-((h - 32) / 22) ** 2)                  # oranges/yellows around 32 deg
     sky = np.exp(-((h - 205) / 30) ** 2)                  # cyan/blue around 205 deg
-    hsv[..., 0] = np.mod(h + look.sky_hue_shift * sky, 360)
-    hsv[..., 1] = np.clip(s * look.saturation * (1 + (look.warm_sat - 1) * warm) * (1 + (look.sky_sat - 1) * sky), 0, 1)
+    green = np.exp(-((h - 100) / 35) ** 2)                # foliage around 100 deg
+    hsv[..., 0] = np.mod(h + look.sky_hue_shift * sky + look.green_hue_shift * green, 360)
+    hsv[..., 1] = np.clip(s * look.saturation * (1 + (look.warm_sat - 1) * warm) * (1 + (look.sky_sat - 1) * sky)
+                          * (1 + (look.green_sat - 1) * green), 0, 1)
     x = cv2.cvtColor(hsv, cv2.COLOR_HSV2RGB)
     # contrast around mid-grey, then the faded film curve
     x = np.clip((x - 0.5) * look.contrast + 0.5, 0, 1)
@@ -239,6 +250,17 @@ def enhance_golden(rgb: np.ndarray, ref: RefGrade) -> np.ndarray:
     x = apply_look(x, Look.golden_finish())
     x = vintage(sharpen(x, amount=0.2, radius=max(1.0, rgb.shape[1] / 2600)),
                 vignette=0.28, halation=0.25, fade=0.04, warmth=0.015, soften=0.15)
+    return (x * 255 + 0.5).astype(np.uint8)
+
+
+def enhance_granola(rgb: np.ndarray, ref: RefGrade) -> np.ndarray:
+    """Vintage hiking / 'granola' film look that keeps detail: clarity first, a light pull toward the
+    reference, then faded warm film colour, olive greens, halation, a soft vignette and a final crisp-up."""
+    x = fix(rgb, clarity=0.3)
+    x = match_grade(x, ref, strength=0.3, tone=0.25)
+    x = apply_look(x, Look.granola())
+    x = vintage(x, vignette=0.36, halation=0.32, fade=0.06, warmth=0.045, soften=0.08)
+    x = sharpen(x, amount=0.35, radius=max(1.0, rgb.shape[1] / 2400))
     return (x * 255 + 0.5).astype(np.uint8)
 
 

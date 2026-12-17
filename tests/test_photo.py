@@ -51,3 +51,16 @@ def test_clarity_sharpens_texture_not_sky():
     lap = lambda a: cv2.Laplacian(cv2.cvtColor(a, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()
     assert lap(out[220:]) > lap(img[220:]) * 1.5            # texture got sharper
     assert abs(out[:180].astype(int) - img[:180].astype(int)).max() <= 4   # sky barely touched
+
+
+def test_granola_is_warm_faded_and_keeps_detail():
+    from shortforge.photo import RefGrade, enhance_granola
+    rng = np.random.default_rng(3)
+    img = (rng.random((120, 90, 3)) * 255).astype(np.uint8)
+    img[:40] = (90, 140, 230)                                   # blue sky band
+    ref = RefGrade.from_frames([np.full((64, 36, 3), (170, 150, 120), np.uint8)])
+    out = enhance_granola(img, ref).astype(int)
+    assert out.shape == img.shape
+    assert out.min() > 5                                        # faded blacks
+    assert out[60:, :, 0].mean() > out[60:, :, 2].mean()       # warm cast
+    assert out[60:].std() > 30                                  # texture survives

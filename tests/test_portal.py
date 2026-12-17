@@ -76,3 +76,29 @@ def test_bloom_grows_and_blends(tmp_path):
     assert early[160, 90, 2] < 170                               # new window starts tinted toward the old colours
     assert mid[160, 90, 2] > early[160, 90, 2]                   # ...and its own colour returns as it grows
     assert abs(late[5, 5] - [40, 80, 200]).max() < 30            # fully grown: the new photo fills the frame
+
+
+def test_nested_windows_leave_together(tmp_path):
+    import cv2
+    import numpy as np
+    from shortforge.portal import Shot, PortalStyle, render_portal
+    cols = [(220, 30, 30), (30, 220, 30), (30, 30, 220)]
+    paths = []
+    for i, c in enumerate(cols):
+        p = tmp_path / f"{i}.png"
+        cv2.imwrite(str(p), np.full((640, 360, 3), c[::-1], np.uint8)); paths.append(p)
+    st = PortalStyle(width=360, height=640, fps=10, first_scale=0.6, decay=1.2, min_scale=0.07, depth=6, grade="")
+    shots = [Shot(p, 0, 1.0, window=(0.5, 0.5)) for p in paths]
+
+    def red_at(nested, t=2.9):
+        out = render_portal(shots, tmp_path / f"o{nested}.mp4", st, nested=nested, vanish=0.004)
+        cap = cv2.VideoCapture(str(out)); cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * 10))
+        f = cv2.cvtColor(cap.read()[1], cv2.COLOR_BGR2RGB).astype(int)
+        green = ((f[..., 1] > 150) & (f[..., 0] < 100)).sum()
+        red = ((f[..., 0] > 150) & (f[..., 1] < 100) & (f[..., 2] < 100)).sum()
+        return red, green
+
+    red_old, green_old = red_at(False)
+    red_new, green_new = red_at(True)
+    assert green_old > 0 and red_old == 0      # old rule: the inner photo already popped out
+    assert green_new > 0 and red_new > 0       # nested: it is still inside its window

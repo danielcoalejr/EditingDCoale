@@ -169,7 +169,7 @@ class _Reader:
 
 def _paste(dst: np.ndarray, src: np.ndarray, s: float, age: float, st: PortalStyle,
            centre: Optional[tuple[float, float]] = None,
-           drift: Optional[tuple[float, float]] = None) -> None:
+           drift: Optional[tuple[float, float]] = None, alpha: float = 1.0) -> None:
     import cv2
     H, W = dst.shape[:2]
     w, h = max(2, int(W * s)), max(2, int(H * s))
@@ -185,13 +185,20 @@ def _paste(dst: np.ndarray, src: np.ndarray, s: float, age: float, st: PortalSty
     cy = (c[1] + dy * k) * H
     x0, y0 = int(round(cx - w / 2)), int(round(cy - h / 2))
     x0, y0 = min(max(0, x0), W - w), min(max(0, y0), H - h)
-    dst[y0:y0 + h, x0:x0 + w] = small
+    if alpha >= 0.999:
+        dst[y0:y0 + h, x0:x0 + w] = small
+    elif alpha > 0.001:
+        roi = dst[y0:y0 + h, x0:x0 + w].astype(np.float32)
+        dst[y0:y0 + h, x0:x0 + w] = (roi + (small.astype(np.float32) - roi) * alpha).astype(np.uint8)
 
 
 def render_portal(shots: list[Shot], out: Path, st: Optional[PortalStyle] = None,
                   audio: Optional[Path] = None, audio_start: float = 0.0, crf: int = 18,
-                  match: float = 0.0) -> Path:
-    """`match` > 0 shifts each receding window's colours toward the shot that replaced it (up to
+                  match: float = 0.0, nested: bool = False, vanish: float = 0.012) -> Path:
+    """`nested`: a window inside a window is kept for as long as it is visible on screen (its size
+    times the size of every window around it) and fades out below `vanish`, so a photo and the
+    photos nested in it shrink away together instead of the inner one popping out first.
+    `match` > 0 shifts each receding window's colours toward the shot that replaced it (up to
     that fraction, eased in over 0.4 s), so the tunnel of old photos blends with the new one."""
     st = st or PortalStyle()
     cuts = np.cumsum([0.0] + [s.dur for s in shots])
@@ -223,8 +230,18 @@ def render_portal(shots: list[Shot], out: Path, st: Optional[PortalStyle] = None
             t = f / st.fps
             k = int(np.searchsorted(cuts, t, side="right") - 1)
             k = min(k, len(shots) - 1)
-            live = [j for j in range(max(0, k - st.depth), k + 1)
-                    if j == k or window_scale(t - cuts[j + 1], st) >= st.min_scale]
+            if nested:
+                eff, live, fade = 1.0, [k], {}
+                for j in range(k - 1, max(-1, k - 1 - st.depth), -1):
+                    eff *= window_scale(t - cuts[j + 1], st) * shots[j + 1].window_size
+                    if eff < vanish:
+                        break
+                    live.insert(0, j)
+                    fade[j + 1] = min(1.0, (eff - vanish) / (1.5 * vanish))
+            else:
+                live = [j for j in range(max(0, k - st.depth), k + 1)
+                        if j == k or window_scale(t - cuts[j + 1], st) >= st.min_scale]
+                fade = {}
             for j in live:
                 if j not in readers:
                     readers[j] = _reader(shots[j], shots[j].dur + linger + 0.5, st)
@@ -243,7 +260,8 @@ def render_portal(shots: list[Shot], out: Path, st: Optional[PortalStyle] = None
                 age = t - cuts[b]
                 if match > 0:
                     img = _toward(img, stats[b - 1], stats[b], match * min(1.0, age / 0.4))
-                _paste(nxt, img, window_scale(age, st) * shots[b].window_size, age, st, shots[b].window, shots[b].drift)
+                _paste(nxt, img, window_scale(age, st) * shots[b].window_size, age, st, shots[b].window, shots[b].drift,
+                       alpha=fade.get(b, 1.0))
                 img = nxt
             prev, prev_k = img.tobytes(), k
             pe.stdin.write(prev)

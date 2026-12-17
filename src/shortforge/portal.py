@@ -189,9 +189,18 @@ def _paste(dst: np.ndarray, src: np.ndarray, s: float, age: float, st: PortalSty
 
 
 def render_portal(shots: list[Shot], out: Path, st: Optional[PortalStyle] = None,
-                  audio: Optional[Path] = None, audio_start: float = 0.0, crf: int = 18) -> Path:
+                  audio: Optional[Path] = None, audio_start: float = 0.0, crf: int = 18,
+                  match: float = 0.0) -> Path:
+    """`match` > 0 shifts each receding window's colours toward the shot that replaced it (up to
+    that fraction, eased in over 0.4 s), so the tunnel of old photos blends with the new one."""
     st = st or PortalStyle()
     cuts = np.cumsum([0.0] + [s.dur for s in shots])
+    stats = []
+    if match > 0:
+        for s in shots:
+            r = _reader(s, 0.04, st)
+            stats.append(_lab_stats(r.next()))
+            r.close()
     total = float(cuts[-1])
     # how long each shot stays visible: its own time plus the time its window takes to vanish
     linger = math.log(st.first_scale / st.min_scale) / st.decay
@@ -232,6 +241,8 @@ def render_portal(shots: list[Shot], out: Path, st: Optional[PortalStyle] = None
                 nxt = frames[b].copy()
                 # window b-1 opened at the cut into b
                 age = t - cuts[b]
+                if match > 0:
+                    img = _toward(img, stats[b - 1], stats[b], match * min(1.0, age / 0.4))
                 _paste(nxt, img, window_scale(age, st) * shots[b].window_size, age, st, shots[b].window, shots[b].drift)
                 img = nxt
             prev, prev_k = img.tobytes(), k

@@ -64,3 +64,18 @@ def test_granola_is_warm_faded_and_keeps_detail():
     assert out.min() > 5                                        # faded blacks
     assert out[60:, :, 0].mean() > out[60:, :, 2].mean()       # warm cast
     assert out[60:].std() > 30                                  # texture survives
+
+
+def test_harmonize_pulls_a_set_together_and_calms_blue_sky():
+    import cv2
+    from shortforge.photo import harmonize, set_target, _set_stats
+    rng = np.random.default_rng(5)
+    warm = np.clip(rng.normal((170, 140, 100), 25, (80, 60, 3)), 0, 255).astype(np.uint8)
+    cool = np.clip(rng.normal((110, 130, 160), 25, (80, 60, 3)), 0, 255).astype(np.uint8)
+    cool[:25] = (60, 120, 235)                                  # deep blue sky
+    T = set_target([warm, warm, cool])
+    before = abs(_set_stats(cool)["b"] - T["b"])
+    out = harmonize(cool, T)
+    assert abs(_set_stats(out)["b"] - T["b"]) < before * 0.5    # cast moved most of the way
+    lab = cv2.cvtColor(out[:25], cv2.COLOR_RGB2LAB).astype(float)
+    assert np.hypot(lab[..., 1] - 128, lab[..., 2] - 128).mean() < 25   # sky calmed

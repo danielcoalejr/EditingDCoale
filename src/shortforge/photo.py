@@ -297,3 +297,46 @@ def clarity(bgr: np.ndarray, long_side: int = 2000) -> np.ndarray:
     d = 0.8 * (f - cv2.GaussianBlur(f, (0, 0), 1.3)) + 0.25 * (f - cv2.GaussianBlur(f, (0, 0), 5))
     n = np.random.default_rng(0).normal(0, 0.8, f.shape).astype(np.float32)
     return np.clip(f + m * d + (1 - m) * n + 0.5, 0, 255).astype(np.uint8)
+
+
+def _set_stats(rgb: np.ndarray) -> dict:
+    import cv2
+    small = cv2.resize(rgb, (240, int(240 * rgb.shape[0] / rgb.shape[1])), interpolation=cv2.INTER_AREA)
+    lab = cv2.cvtColor(small, cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(np.float32)
+    ch = np.hypot(lab[:, 1] - 128, lab[:, 2] - 128)
+    return {"L": float(lab[:, 0].mean()), "a": float(lab[:, 1].mean()), "b": float(lab[:, 2].mean()),
+            "chroma": float(ch.mean()), "sd": float(lab[:, 0].std())}
+
+
+def harmonize(rgb: np.ndarray, target: dict, colour: float = 0.7, light: float = 0.6,
+              sky_cap: float = 22.0) -> np.ndarray:
+    """Pull one graded photo toward a shared palette so a set reads as one roll of film: overall
+    warmth/tint (a, b), colourfulness (chroma), brightness and contrast all move part way to the
+    set's target, and any deep blue sky is calmed to the set's dusty sky (chroma capped at sky_cap)."""
+    import cv2
+    st = _set_stats(rgb)
+    lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+    L, a, b = lab[..., 0], lab[..., 1] - 128, lab[..., 2] - 128
+    # colourfulness, then cast
+    k = 1 + colour * (target["chroma"] / max(1e-3, st["chroma"]) - 1)
+    a, b = a * k, b * k
+    a += colour * (target["a"] - st["a"]) 
+    b += colour * (target["b"] - st["b"])
+    # deep blue sky -> dusty sky
+    hue = np.degrees(np.arctan2(b, a)) % 360
+    blue = np.exp(-((hue - 270) / 35) ** 2) * np.clip((L - 90) / 60, 0, 1)
+    c = np.hypot(a, b)
+    cap = np.where(c > sky_cap, sky_cap / np.maximum(c, 1e-3), 1.0)
+    f = 1 - blue * (1 - cap)
+    a, b = a * f, b * f
+    # brightness and contrast around the mean
+    sd_k = 1 + light * (target["sd"] / max(1e-3, st["sd"]) - 1)
+    L = (L - st["L"]) * sd_k + st["L"] + light * (target["L"] - st["L"])
+    out = np.stack([np.clip(L, 0, 255), np.clip(a + 128, 0, 255), np.clip(b + 128, 0, 255)], -1)
+    return cv2.cvtColor(out.astype(np.uint8), cv2.COLOR_LAB2RGB)
+
+
+def set_target(images: list) -> dict:
+    """The shared palette for a set: the median of each photo's stats."""
+    stats = [_set_stats(x) for x in images]
+    return {k: float(np.median([s[k] for s in stats])) for k in stats[0]}

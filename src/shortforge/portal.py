@@ -244,3 +244,109 @@ def render_portal(shots: list[Shot], out: Path, st: Optional[PortalStyle] = None
     if pe.returncode:
         raise RuntimeError(f"portal encode failed ({pe.returncode})")
     return out
+
+
+# --- bloom: the next photo opens small, takes on the current photo's colours, and grows to fill
+# the frame while its edges blend in and its own colours return; then it keeps pushing in slowly.
+
+def _lab_stats(rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    import cv2
+    small = cv2.resize(rgb, (180, 320), interpolation=cv2.INTER_AREA)
+    lab = cv2.cvtColor(small, cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(np.float32)
+    return lab.mean(0), lab.std(0) + 1e-3
+
+
+def _toward(rgb: np.ndarray, src: tuple, dst: tuple, w: float, keep_light: float = 0.5) -> np.ndarray:
+    """Shift rgb's colour statistics from `src` toward `dst` by w (0 = unchanged, 1 = full match).
+    Lightness moves only `keep_light` as far, so a bright photo isn't crushed to match a dark one."""
+    import cv2
+    if w <= 0.01:
+        return rgb
+    lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+    m = (lab - src[0]) / src[1] * dst[1] + dst[0]
+    ww = np.array([w * keep_light, w, w], np.float32)
+    lab = lab + (m - lab) * ww
+    return cv2.cvtColor(np.clip(lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB)
+
+
+def bloom_mask(h: int, w: int, feather: float) -> np.ndarray:
+    """Alpha for a window: 1 inside, ramping to 0 over `feather` pixels at every edge."""
+    if feather < 1:
+        return np.ones((h, w, 1), np.float32)
+    y = np.minimum(np.arange(h), np.arange(h)[::-1]).astype(np.float32)
+    x = np.minimum(np.arange(w), np.arange(w)[::-1]).astype(np.float32)
+    a = np.minimum(y[:, None], x[None, :]) / feather
+    a = np.clip(a, 0, 1)
+    return (a * a * (3 - 2 * a))[..., None]
+
+
+def render_bloom(shots: list[Shot], out: Path, st: Optional[PortalStyle] = None,
+                 audio: Optional[Path] = None, audio_start: float = 0.0, crf: int = 18,
+                 grow: float = 0.6, start_scale: float = 0.28, match: float = 0.85) -> Path:
+    """Each shot opens on its cut as a small soft-edged window (at shot.window, default centre),
+    colour-matched to the shot underneath, and grows to fill the frame over `grow` seconds while
+    the edge feather, opacity and colour match all ease off. The outgoing shot meanwhile drifts a
+    little toward the incoming colours, so every hand-off blends. Shots keep their own camera move
+    (set push > 0 for a slow push-in)."""
+    import cv2
+    st = st or PortalStyle()
+    W, H = st.width, st.height
+    cuts = np.cumsum([0.0] + [s.dur for s in shots])
+    total = float(cuts[-1])
+    stats = []
+    for s in shots:
+        r = _reader(s, 0.04, st)
+        stats.append(_lab_stats(r.next()))
+        r.close()
+    enc = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+           "-s", f"{W}x{H}", "-r", str(st.fps), "-i", "-"]
+    if audio:
+        enc += ["-ss", f"{audio_start:.3f}", "-i", str(audio)]
+    vf = ",".join(x for x in [st.grade, "format=yuv420p"] if x)
+    enc += ["-vf", vf, "-c:v", "libx264", "-preset", "slow", "-crf", str(crf), "-maxrate", "40M", "-bufsize", "80M",
+            "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-movflags", "+faststart"]
+    enc += (["-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", "192k", "-shortest"] if audio else [])
+    enc += ["-t", f"{total:.3f}", str(out)]
+    out.parent.mkdir(parents=True, exist_ok=True)
+    pe = subprocess.Popen(enc, stdin=subprocess.PIPE)
+    readers: dict = {}
+    ease = lambda u: 1 - (1 - u) ** 3
+    try:
+        for f in range(int(round(total * st.fps))):
+            t = f / st.fps
+            k = min(int(np.searchsorted(cuts, t, side="right") - 1), len(shots) - 1)
+            u = (t - cuts[k]) / grow if k > 0 else 1.0
+            live = [k - 1, k] if u < 1.0 else [k]
+            for j in live:
+                if j not in readers:
+                    readers[j] = _reader(shots[j], shots[j].dur + grow + 0.2, st)
+            frames = {j: readers[j].next() for j in live}
+            for j in [j for j in readers if j not in live]:
+                readers.pop(j).close()
+            if len(live) == 1:
+                img = frames[k]
+            else:
+                e = ease(max(0.0, u))
+                base = _toward(frames[k - 1], stats[k - 1], stats[k], 0.35 * e)
+                s = start_scale + (1 - start_scale) * e
+                w, h = max(2, int(W * s)), max(2, int(H * s))
+                inc = cv2.resize(frames[k], (w, h), interpolation=cv2.INTER_AREA)
+                inc = _toward(inc, stats[k], stats[k - 1], match * (1 - e))
+                ox, oy = shots[k].window or (0.5, 0.5)
+                cx = (ox + (0.5 - ox) * e) * W
+                cy = (oy + (0.5 - oy) * e) * H
+                x0, y0 = int(round(cx - w / 2)), int(round(cy - h / 2))
+                x0, y0 = max(0, min(W - w, x0)), max(0, min(H - h, y0))
+                a = bloom_mask(h, w, (1 - e) ** 0.5 * 0.2 * min(w, h)) * (0.55 + 0.45 * e)
+                img = base.copy()
+                roi = img[y0:y0 + h, x0:x0 + w].astype(np.float32)
+                img[y0:y0 + h, x0:x0 + w] = (roi + (inc.astype(np.float32) - roi) * a).astype(np.uint8)
+            pe.stdin.write(np.ascontiguousarray(img).tobytes())
+    finally:
+        for r in readers.values():
+            r.close()
+        pe.stdin.close()
+        pe.wait()
+    if pe.returncode:
+        raise RuntimeError(f"bloom encode failed ({pe.returncode})")
+    return out

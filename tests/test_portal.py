@@ -52,3 +52,27 @@ def test_still_reader_never_streaks_at_small_sizes(tmp_path):
             f = r.next()
             assert f.shape == (384, 216, 3)
             assert float(f[-1].mean()) - float(f[0].mean()) > 40   # a gradient, not one row stretched
+
+
+def test_bloom_grows_and_blends(tmp_path):
+    import cv2
+    import numpy as np
+    from shortforge.portal import Shot, PortalStyle, render_bloom, bloom_mask
+    m = bloom_mask(40, 60, 10)
+    assert m[0, 0, 0] == 0 and m[20, 30, 0] == 1 and 0 < m[3, 30, 0] < 1   # soft edge, solid middle
+    a = np.zeros((320, 180, 3), np.uint8); a[:] = (200, 60, 40)
+    b = np.zeros((320, 180, 3), np.uint8); b[:] = (40, 80, 200)
+    pa, pb = tmp_path / "a.png", tmp_path / "b.png"
+    cv2.imwrite(str(pa), cv2.cvtColor(a, cv2.COLOR_RGB2BGR)); cv2.imwrite(str(pb), cv2.cvtColor(b, cv2.COLOR_RGB2BGR))
+    st = PortalStyle(width=180, height=320, fps=10, grade="")
+    out = render_bloom([Shot(pa, 0, 1.0), Shot(pb, 0, 1.0)], tmp_path / "o.mp4", st, grow=0.6)
+    cap = cv2.VideoCapture(str(out)); fr = []
+    while True:
+        ok, f = cap.read()
+        if not ok: break
+        fr.append(cv2.cvtColor(f, cv2.COLOR_BGR2RGB).astype(int))
+    early, mid, late = fr[11], fr[13], fr[18]
+    assert abs(early[5, 5] - [200, 60, 40]).max() < 30           # corners still the old photo early on
+    assert early[160, 90, 2] < 170                               # new window starts tinted toward the old colours
+    assert mid[160, 90, 2] > early[160, 90, 2]                   # ...and its own colour returns as it grows
+    assert abs(late[5, 5] - [40, 80, 200]).max() < 30            # fully grown: the new photo fills the frame

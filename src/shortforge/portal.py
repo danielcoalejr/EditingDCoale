@@ -52,10 +52,15 @@ class PortalStyle:
     centre: tuple[float, float] = (0.5, 0.52)   # where a fresh window sits
     drift: tuple[float, float] = (0.0, 0.14)    # how far it travels as it shrinks (fraction of frame)
     grade: str = ""                # ffmpeg filter chain applied on encode
+    life: float = 0.0              # >0: a window holds near first_scale, then shrinks to nothing at this age (s)
+    shape: float = 2.2             # with life: how long it holds before collapsing (higher = holds longer)
     step: int = 1                  # hold each composited frame this many frames (3 at 30fps = 10fps stop-motion)
 
 
 def window_scale(age: float, st: PortalStyle) -> float:
+    if st.life > 0:
+        u = max(0.0, age) / st.life
+        return st.first_scale * max(0.0, 1.0 - u ** st.shape)
     return st.first_scale * math.exp(-st.decay * max(0.0, age))
 
 
@@ -194,7 +199,8 @@ def _paste(dst: np.ndarray, src: np.ndarray, s: float, age: float, st: PortalSty
 
 def render_portal(shots: list[Shot], out: Path, st: Optional[PortalStyle] = None,
                   audio: Optional[Path] = None, audio_start: float = 0.0, crf: int = 18,
-                  match: float = 0.0, nested: bool = False, vanish: float = 0.012) -> Path:
+                  match: float = 0.0, nested: bool = False, vanish: float = 0.012,
+                  fade: bool = True) -> Path:
     """`nested`: a window inside a window is kept for as long as it is visible on screen (its size
     times the size of every window around it) and fades out below `vanish`, so a photo and the
     photos nested in it shrink away together instead of the inner one popping out first.
@@ -237,8 +243,10 @@ def render_portal(shots: list[Shot], out: Path, st: Optional[PortalStyle] = None
                     if eff < vanish:
                         break
                     live.insert(0, j)
-                    fade[j + 1] = min(1.0, (eff - vanish) / (1.5 * vanish))
+                    if fade:
+                        fade[j + 1] = min(1.0, (eff - vanish) / (1.5 * vanish))
             else:
+                fade = {}
                 live = [j for j in range(max(0, k - st.depth), k + 1)
                         if j == k or window_scale(t - cuts[j + 1], st) >= st.min_scale]
                 fade = {}

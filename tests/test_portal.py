@@ -102,3 +102,12 @@ def test_nested_windows_leave_together(tmp_path):
     red_new, green_new = red_at(True)
     assert green_old > 0 and red_old == 0      # old rule: the inner photo already popped out
     assert green_new > 0 and red_new > 0       # nested: it is still inside its window
+
+
+def test_window_holds_then_shrinks_to_nothing():
+    st = PortalStyle(first_scale=0.6, life=1.6, shape=2.2)
+    s = [window_scale(a, st) for a in (0, 0.4, 0.8, 1.2, 1.5, 1.6, 2.0)]
+    assert s[1] > 0.55                                  # holds its size at first
+    assert all(a > b for a, b in zip(s[:5], s[1:6]))    # always getting smaller
+    assert (s[3] - s[4]) > (s[0] - s[1])                # and faster as it goes
+    assert s[5] == 0 and s[6] == 0                      # shrinks all the way to nothing
